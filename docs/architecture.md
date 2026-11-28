@@ -1,7 +1,7 @@
 # Architecture
 
 ```
-Navigateur ──► lucas-core :8080 ──► ollama :11434 ◄── ollama-pull (une fois)
+Navigateur ──► lucas-core :8080 ──► ollama :11434
                      ├──► API compatibles OpenAI (facultatif)
                      └──► volume `lucas_uploads` ◄── lucas-sandbox (sans réseau)
 ```
@@ -9,8 +9,8 @@ Navigateur ──► lucas-core :8080 ──► ollama :11434 ◄── ollama-p
 | Service | Port (127.0.0.1) | Volume | Rôle |
 |---|---|---|---|
 | `ollama` | non publié | `ollama_data` | Sert les modèles |
-| `ollama-pull` | aucun | aucun | Télécharge le modèle par défaut, puis s'arrête |
-| `lucas-core` | 8080 | `lucas_data`, `lucas_uploads` | Interface et API (Rust) |
+| `ollama-perms` | aucun réseau | `ollama_data` | Ouvre à LUCAS le dossier des fichiers de modèles, puis s'arrête |
+| `lucas-core` | 8080 | `lucas_data`, `lucas_uploads`, `ollama_data` | Interface et API (Rust) |
 | `lucas-sandbox` | aucun réseau | `lucas_uploads` | Examine les fichiers joints |
 
 `crates/lucas-core` contient le serveur (`src/`), l'interface sans dépendance (`ui/`)
@@ -27,6 +27,24 @@ la réflexion qu'elle fournit est montrée. Un seul modèle est gardé en mémoi
 La réponse s'écrit dans une tâche du serveur, indépendante de la page : après un
 rechargement, la page la relit depuis le début. Les réponses sont gardées en mémoire ;
 un redémarrage de LUCAS les perd.
+
+## Arrêt d'un téléchargement
+
+Ollama garde les fichiers partiels et n'offre aucun moyen de les effacer. LUCAS les
+supprime lui-même dans `ollama_data`, sauf ceux qu'utilise un modèle installé. Hors
+Docker, indiquer le dossier des modèles avec `LUCAS_OLLAMA_MODELS` (par exemple
+`~/.ollama/models`). Fermer la page ne l'arrête pas : le téléchargement continue, et la
+page le retrouve au rechargement. La pause garde les fichiers pour une reprise.
+
+## Premier démarrage
+
+LUCAS télécharge lui-même le modèle par défaut (`OLLAMA_DEFAULT_MODEL`) s'il manque. Le
+téléchargement apparaît dans « Modèles », comme un téléchargement lancé à la main. Un
+fichier `default-model.ok` dans `lucas_data` évite de le refaire si on supprime ce modèle.
+
+`docker compose down -v` efface tout : modèles, réglages et identifiant d'installation.
+Au chargement suivant, la page constate que l'identifiant a changé et efface les
+discussions du navigateur.
 
 ## Fichiers joints
 

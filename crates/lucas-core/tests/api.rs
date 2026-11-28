@@ -8,6 +8,7 @@ use axum::{
     http::{Request, StatusCode},
     routing::{delete, get, post},
 };
+use futures_util::StreamExt;
 use lucas_core::{Config, router};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -20,6 +21,7 @@ async fn call(ollama_url: &str, request: Request<Body>) -> (StatusCode, String) 
         ollama_url: ollama_url.into(),
         data: None,
         uploads: None,
+        ollama_models: None,
     };
     let response = router(config).oneshot(request).await.unwrap();
     let status = response.status();
@@ -72,6 +74,7 @@ async fn serves_the_interface() {
         ollama_url: NOWHERE.into(),
         data: None,
         uploads: None,
+        ollama_models: None,
     };
     for (path, kind, marker) in [
         ("/", "text/html", "<title>LUCAS</title>"),
@@ -139,6 +142,10 @@ async fn every_route_is_guarded() {
         ("GET", "/api/models"),
         ("DELETE", "/api/models"),
         ("POST", "/api/models/pull"),
+        ("DELETE", "/api/models/pull"),
+        ("POST", "/api/models/pause"),
+        ("GET", "/api/models/pulls"),
+        ("GET", "/api/instance"),
         ("POST", "/api/models/rename"),
         ("POST", "/api/models/import?name=a"),
         ("GET", "/api/settings"),
@@ -280,6 +287,7 @@ async fn forwards_chat_and_pull() {
             ollama_url: url.clone(),
             data: None,
             uploads: None,
+            ollama_models: None,
         };
         let response = router(config)
             .oneshot(request("POST", path, sent.clone()))
@@ -345,6 +353,7 @@ async fn limits_the_size_of_a_conversation() {
             ollama_url: url.clone(),
             data: None,
             uploads: None,
+            ollama_models: None,
         };
         let response = router(config)
             .oneshot(request("POST", "/api/chat", chat))
@@ -368,6 +377,7 @@ fn app_with(ollama_url: &str, data: Option<std::path::PathBuf>) -> Router {
         ollama_url: ollama_url.into(),
         data,
         uploads: None,
+        ollama_models: None,
     })
 }
 
@@ -848,6 +858,7 @@ fn app_with_uploads(uploads: std::path::PathBuf) -> Router {
         ollama_url: NOWHERE.into(),
         data: None,
         uploads: Some(uploads),
+        ollama_models: None,
     })
 }
 
@@ -1104,4 +1115,176 @@ async fn capable_ollama_with(answer: &'static str) -> (String, Arc<Mutex<Vec<Val
             }),
         );
     (serve(app).await, seen)
+}
+
+/// Faux Ollama dont le téléchargement annonce `digests` puis ne finit jamais.
+async fn endless_pull(digests: Vec<String>) -> String {
+    let lines: String = digests
+        .iter()
+        .map(|d| format!("{}\n", json!({ "status": "pulling", "digest": d })))
+        .collect();
+    serve(Router::new().route(
+        "/api/pull",
+        post(move || async move {
+            let first = futures_util::stream::iter([Ok::<_, std::io::Error>(lines)]);
+            Body::from_stream(first.chain(futures_util::stream::pending()))
+        }),
+    ))
+    .await
+}
+
+/// Lance un téléchargement et attend sa première ligne.
+async fn started_pull(app: &Router) -> axum::body::BodyDataStream {
+    let pull = request("POST", "/api/models/pull", json!({ "model": "b" }));
+    let response = app.clone().oneshot(pull).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let mut body = response.into_body().into_data_stream();
+    body.next().await.unwrap().unwrap();
+    body
+}
+
+#[tokio::test]
+async fn stopping_a_download_removes_only_its_own_files() {
+    let digest = |c: &str| format!("sha256:{}", c.repeat(64));
+    let url = endless_pull(vec![digest("a"), digest("b"), "sha256:../x".into()]).await;
+    let models = temporary_data("pull");
+    let blobs = models.join("blobs");
+    std::fs::create_dir_all(&blobs).unwrap();
+    let manifests = models.join("manifests/registry/library/autre");
+    std::fs::create_dir_all(&manifests).unwrap();
+    // `b` sert déjà à un modèle installé ; `c` n'est pas de ce téléchargement.
+    std::fs::write(
+        manifests.join("1b"),
+        json!({ "digest": digest("b") }).to_string(),
+    )
+    .unwrap();
+    let blob = |c: &str, suffix: &str| blobs.join(format!("sha256-{}{suffix}", c.repeat(64)));
+    let gone = [
+        blob("a", ""),
+        blob("a", "-partial"),
+        blob("a", "-partial-0"),
+    ];
+    let kept = [blob("b", ""), blob("c", "-partial")];
+    for path in gone.iter().chain(&kept) {
+        std::fs::write(path, "x").unwrap();
+    }
+    let app = router(Config {
+        model: "a".into(),
+        ollama_url: url,
+        data: None,
+        uploads: None,
+        ollama_models: Some(models.clone()),
+    });
+    let mut body = started_pull(&app).await;
+    let stop = || request("DELETE", "/api/models/pull", json!({ "model": "B:latest" }));
+    let (status, answer) = run(&app, stop()).await;
+    assert_eq!(status, StatusCode::OK);
+    // Chaque fichier effacé est annoncé, avec l'avancement jusqu'à la fin.
+    assert!(answer.contains(r#""status":"suppression""#), "{answer}");
+    assert_eq!(removed_of(&answer), true);
+    // Le flux de la page se termine, et le nom redevient libre.
+    assert!(body.next().await.is_none());
+    for path in &gone {
+        assert!(!path.exists(), "{path:?}");
+    }
+    for path in &kept {
+        assert!(path.exists(), "{path:?}");
+    }
+    assert_eq!(run(&app, stop()).await.0, StatusCode::NOT_FOUND);
+    let _again = started_pull(&app).await;
+    let _ = std::fs::remove_dir_all(models);
+}
+
+#[tokio::test]
+async fn says_when_a_stopped_download_leaves_its_files() {
+    let url = endless_pull(vec![format!("sha256:{}", "a".repeat(64))]).await;
+    let app = app_with(&url, None);
+    let _body = started_pull(&app).await;
+    let stop = request("DELETE", "/api/models/pull", json!({ "model": "b" }));
+    assert_eq!(removed_of(&run(&app, stop).await.1), false);
+}
+
+#[tokio::test]
+async fn downloads_several_models_at_once() {
+    let url = endless_pull(vec![format!("sha256:{}", "a".repeat(64))]).await;
+    let app = app_with(&url, None);
+    let _first = started_pull(&app).await;
+    let second = request("POST", "/api/models/pull", json!({ "model": "c" }));
+    let response = app.clone().oneshot(second).await.unwrap();
+    assert_eq!(response.status(), 200);
+    // Arrêter l'un ne touche pas à l'autre.
+    let stop_b = request("DELETE", "/api/models/pull", json!({ "model": "b" }));
+    assert_eq!(removed_of(&run(&app, stop_b).await.1), false);
+    let stop_c = request("DELETE", "/api/models/pull", json!({ "model": "c" }));
+    assert_eq!(removed_of(&run(&app, stop_c).await.1), false);
+}
+
+#[tokio::test]
+async fn pausing_keeps_files_until_stopped() {
+    let url = endless_pull(vec![format!("sha256:{}", "a".repeat(64))]).await;
+    let models = temporary_data("pause");
+    let blobs = models.join("blobs");
+    std::fs::create_dir_all(&blobs).unwrap();
+    let file = blobs.join(format!("sha256-{}-partial", "a".repeat(64)));
+    std::fs::write(&file, "x").unwrap();
+    let app = router(Config {
+        model: "a".into(),
+        ollama_url: url,
+        data: None,
+        uploads: None,
+        ollama_models: Some(models.clone()),
+    });
+    let _body = started_pull(&app).await;
+    let pause = request("POST", "/api/models/pause", json!({ "model": "b" }));
+    assert_eq!(run(&app, pause).await.0, StatusCode::NO_CONTENT);
+    assert!(file.exists());
+    let stop = request("DELETE", "/api/models/pull", json!({ "model": "b" }));
+    assert_eq!(removed_of(&run(&app, stop).await.1), true);
+    assert!(!file.exists());
+    let _ = std::fs::remove_dir_all(models);
+}
+
+#[tokio::test]
+async fn a_download_goes_on_when_the_page_leaves() {
+    let url = endless_pull(vec![format!("sha256:{}", "a".repeat(64))]).await;
+    let app = app_with(&url, None);
+    let body = started_pull(&app).await;
+    // La page part : son flux est fermé.
+    drop(body);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let (status, answer) = run(&app, request("GET", "/api/models/pulls", Value::Null)).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(list["pulls"][0]["model"], "b:latest");
+    assert_eq!(list["pulls"][0]["paused"], false);
+    let stop = request("DELETE", "/api/models/pull", json!({ "model": "b" }));
+    assert_eq!(run(&app, stop).await.0, StatusCode::OK);
+}
+
+/// Le bilan d'un arrêt : sa dernière ligne.
+fn removed_of(text: &str) -> Value {
+    let last = text.lines().last().unwrap_or_default();
+    serde_json::from_str::<Value>(last).unwrap()["removed"].clone()
+}
+
+#[tokio::test]
+async fn the_instance_identifier_belongs_to_the_data() {
+    let first = temporary_data("instance-a");
+    let second = temporary_data("instance-b");
+    let id = |data: &std::path::PathBuf| {
+        let app = app_with(NOWHERE, Some(data.clone()));
+        async move {
+            let (_, answer) = run(&app, request("GET", "/api/instance", Value::Null)).await;
+            serde_json::from_str::<Value>(&answer).unwrap()["id"].clone()
+        }
+    };
+    let kept = id(&first).await;
+    assert!(kept.as_str().is_some_and(|id| id.len() == 32), "{kept}");
+    assert_eq!(id(&first).await, kept);
+    assert_ne!(id(&second).await, kept);
+    let none = app_with(NOWHERE, None);
+    let (_, answer) = run(&none, request("GET", "/api/instance", Value::Null)).await;
+    assert_eq!(answer, r#"{"id":null}"#);
+    let _ = std::fs::remove_dir_all(first);
+    let _ = std::fs::remove_dir_all(second);
 }

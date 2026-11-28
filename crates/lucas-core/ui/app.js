@@ -264,6 +264,7 @@ function setActivity(text, fade = false) {
 function render() {
   renderLocation();
   renderHistory();
+  syncModel();
   renderMessages();
   updateSend();
   renderDetails();
@@ -278,6 +279,27 @@ const size = (bytes) => `${(bytes / 1e9).toFixed(1).replace('.', ',')} Go`;
 
 let listError = '';
 let retry;
+// Modèles proposés ; `null` tant que la liste n'est pas lue.
+let availableModels = null;
+let defaultModel = '';
+
+// Le sélecteur montre le modèle de la discussion affichée. Pour une nouvelle,
+// le dernier choisi sur l'écran d'accueil.
+function syncModel() {
+  if (!availableModels) return;
+  const select = $('model');
+  select.querySelector('option[data-missing]')?.remove();
+  const own = current && modelOf(current);
+  // Supprimé ou injoignable : le dire plutôt que d'en prendre un autre en silence.
+  if (own && !availableModels.includes(own)) {
+    const option = new Option(`${label(own.replace(/^@api:[^:]+:/, ''))} (indisponible)`, own);
+    option.dataset.missing = '';
+    select.add(option);
+  }
+  const wanted = own || [load(MODEL_STORE, defaultModel), defaultModel].find((id) => availableModels.includes(id));
+  if (wanted) select.value = wanted;
+  else select.selectedIndex = 0;
+}
 
 async function refreshModels() {
   clearTimeout(retry);
@@ -305,8 +327,6 @@ async function refreshModels() {
   // Premier démarrage : attendre la fin du téléchargement du modèle.
   if (!data.models.length) retry = setTimeout(refreshModels, 5000);
   const select = $('model');
-  // Le choix mémorisé prime : une API revenue retrouve sa sélection.
-  const wanted = load(MODEL_STORE, data.default);
   select.replaceChildren(...data.models.map((m) => new Option(m.alias || label(m.name), m.name)));
   for (const provider of new Set(remote.map((m) => m.provider))) {
     const group = element('optgroup');
@@ -314,10 +334,10 @@ async function refreshModels() {
     group.append(...remote.filter((m) => m.provider === provider).map((m) => new Option(m.name, m.id)));
     select.append(group);
   }
-  const ids = [...select.options].map((o) => o.value);
-  const choice = [wanted, data.default].find((id) => ids.includes(id));
-  if (choice) select.value = choice;
-  if (!ids.length) select.add(new Option('Aucun modèle installé', ''));
+  availableModels = [...select.options].map((o) => o.value);
+  defaultModel = data.default;
+  if (!availableModels.length) select.add(new Option('Aucun modèle installé', ''));
+  syncModel();
 
   // Ne pas reconstruire la liste pendant qu'un nom est en cours de saisie.
   if ($('installed').querySelector('form')) return updateSend();
@@ -325,7 +345,6 @@ async function refreshModels() {
     const item = element('li');
     const name = element('span', 'name', model.alias || label(model.name));
     if (model.alias) name.append(element('span', 'muted', ` (${label(model.name)})`));
-    if (model.name === select.value) name.append(element('span', 'badge', 'utilisé'));
     item.append(
       name,
       element('span', 'muted', size(model.size)),
@@ -404,7 +423,6 @@ const CATALOG = [
 ];
 let installedNames = [];
 let totalRam = null;
-let downloading = false;
 
 let highlighted = -1;
 
@@ -462,33 +480,238 @@ $('add-name').onkeydown = (event) => {
   }
 };
 
-async function pull(model) {
-  if (downloading) return;
-  downloading = true;
-  renderCatalog();
-  const bar = $('progress').querySelector('progress');
-  $('progress').hidden = false;
-  $('progress').scrollIntoView({ block: 'nearest' });
+// Téléchargements, par nom : leur ligne et leur état. Une ligne en pause reste
+// affichée jusqu'à sa reprise ou son arrêt. `followed` : repris après un
+// rechargement, donc suivi par interrogation, sans flux de cette page.
+const pulls = new Map();
+let pollTimer = null;
+
+function pullIndicator() {
+  const busy = [...pulls.values()].some((entry) => entry.active);
+  $('pull-dot').hidden = !busy;
+  $('show-models').title = busy ? 'Modèles · téléchargement en cours' : 'Modèles';
+  $('progress').hidden = !$('progress').children.length;
+}
+
+function pullRow(model) {
+  const row = element('div', 'pull');
+  const bar = element('progress');
+  bar.max = 100;
+  bar.setAttribute('aria-label', `Téléchargement de ${model}`);
   bar.removeAttribute('value');
-  $('progress-label').textContent = `Préparation de ${model}`;
-  notice('');
+  const pause = element('button', 'send pause');
+  pause.type = 'button';
+  pause.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg>';
+  const stop = element('button', 'send stop');
+  stop.type = 'button';
+  stop.setAttribute('aria-label', `Arrêter le téléchargement de ${model}`);
+  stop.title = 'Arrêter le téléchargement';
+  stop.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg>';
+  const label = element('span', 'muted', `Préparation de ${model}`);
+  row.append(bar, pause, stop, label);
+  return { row, bar, label, pause, stop, active: false, pausing: false, stopping: null, followed: false };
+}
+
+// Ajoute la ligne d'un téléchargement à la liste.
+function addRow(model, followed) {
+  const entry = pullRow(model);
+  entry.followed = followed;
+  pulls.set(model, entry);
+  entry.pause.onclick = () => (entry.active ? pauseDownload(model, entry) : pull(model));
+  entry.stop.onclick = () => stopDownload(model, entry);
+  $('progress').append(entry.row);
+  return entry;
+}
+
+// Bouton de pause, ou de reprise quand le téléchargement est en pause.
+function setPauseButton(entry, paused) {
+  const { pause } = entry;
+  pause.disabled = false;
+  const text = paused ? 'Reprendre le téléchargement' : 'Mettre le téléchargement en pause';
+  pause.setAttribute('aria-label', text);
+  pause.title = text;
+  pause.querySelector('use').setAttribute('href', paused ? '#i-play' : '#i-pause');
+}
+
+async function pauseDownload(model, entry) {
+  entry.pausing = true;
+  entry.pause.disabled = true;
+  entry.label.textContent = `${model} : mise en pause…`;
   try {
-    let success = false;
-    await readLines(await api('/api/models/pull', 'POST', { model }), (data) => {
-      success = data.status === 'success';
-      if (!data.total) return;
-      const percent = Math.floor(((data.completed || 0) / data.total) * 100);
-      bar.value = percent;
-      // Ollama compte fichier par fichier, pas pour le modèle entier.
-      $('progress-label').textContent = `${model} : fichier en cours, ${percent} % de ${size(data.total)}`;
-    });
-    if (!success) throw new Error(`Le téléchargement de ${model} s'est interrompu.`);
-    $('add-name').value = '';
+    await api('/api/models/pause', 'POST', { model });
   } catch (error) {
+    entry.pausing = false;
+    entry.pause.disabled = false;
     notice(readable(error));
   }
-  $('progress').hidden = true;
-  downloading = false;
+}
+
+function pausedDownload(model, entry) {
+  entry.pausing = false;
+  entry.active = false;
+  setPauseButton(entry, true);
+  entry.label.textContent = `${model} : en pause, les fichiers sont gardés`;
+  pullIndicator();
+}
+
+// Efface les fichiers d'un téléchargement arrêté et affiche l'avancement de la suppression.
+async function deleteModelFiles(model, entry) {
+  let removed = null;
+  try {
+    await readLines(await api('/api/models/pull', 'DELETE', { model }), (data) => {
+      if ('removed' in data) {
+        removed = data.removed;
+      } else if (data.total) {
+        const percent = Math.floor((data.done / data.total) * 100);
+        entry.bar.value = percent;
+        entry.label.textContent = `${model} : suppression des fichiers, ${percent} %`;
+      }
+    });
+  } catch (error) {
+    // Déjà fini ou serveur injoignable : le dire, sans prétendre avoir supprimé.
+    notice(readable(error));
+    return null;
+  }
+  return removed;
+}
+
+function stopDownload(model, entry) {
+  entry.stop.disabled = true;
+  entry.pause.disabled = true;
+  entry.bar.hidden = false;
+  entry.bar.value = 0;
+  entry.label.textContent = `${model} : arrêt, suppression des fichiers…`;
+  entry.stopping = deleteModelFiles(model, entry);
+  // Sans flux de cette page, ou en pause : la fin se règle ici. Sinon, `pull` s'en charge.
+  if (!entry.active || entry.followed) void endDownload(model, entry);
+}
+
+// Fin d'un téléchargement arrêté : la ligne dit si ses fichiers ont été effacés.
+async function endDownload(model, entry) {
+  const removed = await entry.stopping;
+  pulls.delete(model);
+  entry.active = false;
+  entry.stop.hidden = true;
+  entry.pause.hidden = true;
+  if (removed === true) {
+    entry.bar.hidden = true;
+    entry.label.textContent = `${model} : téléchargement arrêté, fichiers supprimés.`;
+    setTimeout(() => { entry.row.remove(); pullIndicator(); }, 4000);
+  } else {
+    entry.row.remove();
+    if (removed === false) notice(`Téléchargement de ${model} arrêté, mais ses fichiers partiels n'ont pas pu être supprimés.`);
+  }
+  pullIndicator();
+  void refreshModels();
+}
+
+// Demande les téléchargements au serveur : après un rechargement, ils reprennent
+// leur place, et leur progression continue de s'afficher.
+async function pollPulls() {
+  clearTimeout(pollTimer);
+  let list;
+  try {
+    list = (await (await api('/api/models/pulls')).json()).pulls;
+  } catch {
+    pollTimer = setTimeout(pollPulls, 3000);
+    return;
+  }
+  const names = new Set(list.map((info) => info.model));
+  for (const [model, entry] of pulls) {
+    // Terminé pendant que la page était fermée.
+    if (entry.followed && !entry.stopping && !names.has(model)) {
+      pulls.delete(model);
+      entry.row.remove();
+      void refreshModels();
+    }
+  }
+  for (const info of list) {
+    const entry = pulls.get(info.model) || addRow(info.model, true);
+    if (!entry.followed || entry.stopping) continue;
+    if (info.paused) {
+      pausedDownload(info.model, entry);
+      continue;
+    }
+    entry.active = true;
+    setPauseButton(entry, false);
+    const { progress } = info;
+    if (progress?.total) {
+      const percent = Math.floor(((progress.completed || 0) / progress.total) * 100);
+      entry.bar.value = percent;
+      entry.label.textContent = `${info.model} : fichier en cours, ${percent} % de ${size(progress.total)}`;
+    } else {
+      entry.label.textContent = `${info.model} : ${progress?.status || 'en cours'}`;
+    }
+  }
+  pullIndicator();
+  // Un téléchargement peut commencer pendant que la page est ouverte : on reste à l'écoute.
+  pollTimer = setTimeout(pollPulls, list.length ? 1500 : 5000);
+}
+
+// Identifiant de l'installation, retenu dans le navigateur. S'il change (volumes
+// effacés), les discussions de ce navigateur ne vont plus avec ce LUCAS : elles partent.
+const INSTANCE_STORE = 'lucas.instance';
+async function checkInstance() {
+  let id;
+  try {
+    id = (await (await api('/api/instance')).json()).id;
+  } catch {
+    return;
+  }
+  if (!id) return;
+  const known = load(INSTANCE_STORE, null);
+  if (known === null || known === id) {
+    save(INSTANCE_STORE, id);
+    return;
+  }
+  conversations = [];
+  groups = [];
+  current = null;
+  save(STORE, conversations);
+  saveGroups();
+  save(INSTANCE_STORE, id);
+  render();
+}
+
+async function pull(model) {
+  let entry = pulls.get(model);
+  if (entry?.active) {
+    notice(`${model} se télécharge déjà.`);
+    return;
+  }
+  if (!entry) entry = addRow(model, false);
+  Object.assign(entry, { active: true, pausing: false, stopping: null, followed: false });
+  entry.bar.hidden = false;
+  entry.stop.hidden = false;
+  entry.stop.disabled = false;
+  entry.pause.hidden = false;
+  setPauseButton(entry, false);
+  entry.label.textContent = `Préparation de ${model}`;
+  pullIndicator();
+  renderCatalog();
+  $('progress').scrollIntoView({ block: 'nearest' });
+  notice('');
+  let success = false;
+  try {
+    await readLines(await api('/api/models/pull', 'POST', { model }), (data) => {
+      success = data.status === 'success';
+      if (!data.total || entry.stopping || entry.pausing) return;
+      const percent = Math.floor(((data.completed || 0) / data.total) * 100);
+      entry.bar.value = percent;
+      // Ollama compte fichier par fichier, pas pour le modèle entier.
+      entry.label.textContent = `${model} : fichier en cours, ${percent} % de ${size(data.total)}`;
+    });
+    if (!success && !entry.stopping && !entry.pausing) throw new Error(`Le téléchargement de ${model} s'est interrompu.`);
+    if (success && $('add-name').value.trim() === model) $('add-name').value = '';
+  } catch (error) {
+    if (!entry.stopping && !entry.pausing) notice(readable(error));
+  }
+  entry.active = false;
+  if (entry.stopping) return endDownload(model, entry);
+  if (entry.pausing) return pausedDownload(model, entry);
+  pulls.delete(model);
+  entry.row.remove();
+  pullIndicator();
   void refreshModels();
 }
 
@@ -696,7 +919,7 @@ $('purge').onclick = async () => {
 
 // ── Démarrage ───────────────────────────────────────────────────────────────
 
-$('model').onchange = () => { save(MODEL_STORE, $('model').value); updateSend(); };
+$('model').onchange = () => void changeModel();
 $('new-chat').onclick = () => { current = null; show('chat'); render(); $('input').focus(); };
 $('show-models').onclick = () => { show('models'); render(); };
 $('show-settings').onclick = () => { show('settings'); render(); };
@@ -778,4 +1001,6 @@ window.addEventListener('DOMContentLoaded', () => {
   void refreshModels();
   void refreshSystem();
   void loadSettings();
+  void checkInstance();
+  void pollPulls();
 });

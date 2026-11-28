@@ -3,10 +3,23 @@
 name: lucas
 
 services:
+  # Autorise LUCAS (groupe 10001) à effacer les fichiers d'un téléchargement arrêté.
+  ollama-perms:
+    image: ollama/ollama:latest
+    restart: "no"
+    network_mode: none
+    entrypoint: ["/bin/sh", "-c"]
+    command: ['d=/root/.ollama/models/blobs; mkdir -p $$d && (chgrp 10001 $$d && chmod 2775 $$d || echo "Droits du dossier des modèles non réglés : les téléchargements arrêtés ne pourront pas être effacés." >&2)']
+    volumes:
+      - ollama_data:/root/.ollama
+
   ollama:
     image: ollama/ollama:latest
     container_name: lucas-ollama
     restart: unless-stopped
+    depends_on:
+      ollama-perms:
+        condition: service_completed_successfully
     # Aucun port publié : l'API d'Ollama contournerait les protections de LUCAS.
     environment:
       # Réponses écrites en même temps ; chacune occupe de la mémoire.
@@ -27,20 +40,6 @@ services:
       retries: 10
       start_period: 15s
 
-  # Télécharge le modèle par défaut au premier démarrage, puis s'arrête.
-  # S'il est déjà présent, aucun accès à Internet n'est nécessaire.
-  ollama-pull:
-    image: ollama/ollama:latest
-    restart: "no"
-    depends_on:
-      ollama:
-        condition: service_healthy
-    environment:
-      OLLAMA_HOST: http://ollama:11434
-      MODEL: ${OLLAMA_DEFAULT_MODEL:-llama3.1:8b}
-    entrypoint: ["/bin/sh", "-c"]
-    command: ['ollama show "$$MODEL" >/dev/null 2>&1 || ollama pull "$$MODEL"']
-
   # Interface et API de LUCAS. Pas d'authentification : ne pas exposer au réseau.
   lucas-core:
     build:
@@ -54,10 +53,13 @@ services:
         condition: service_healthy
     environment:
       OLLAMA_BASE_URL: http://ollama:11434
-      OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-llama3.1:8b}
+      OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-llama3.2:3b}
+      LUCAS_OLLAMA_MODELS: /ollama/models
+    group_add: ["10001"]
     volumes:
       - lucas_data:/data
       - lucas_uploads:/uploads
+      - ollama_data:/ollama
     ports:
       - "127.0.0.1:${LUCAS_PORT:-8080}:8000"
 

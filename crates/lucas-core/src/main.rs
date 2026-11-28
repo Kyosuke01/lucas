@@ -13,19 +13,20 @@ async fn main() -> std::io::Result<()> {
         return lucas_core::run_sandbox(&directory);
     }
     let config = Config {
-        model: env_or("OLLAMA_DEFAULT_MODEL", "llama3.1:8b"),
+        model: env_or("OLLAMA_DEFAULT_MODEL", "llama3.2:3b"),
         ollama_url: env_or("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
             .trim_end_matches('/')
             .to_string(),
         // Défini par l'image Docker, qui monte un volume à cet endroit.
         data: std::env::var_os("LUCAS_DATA_DIR").map(Into::into),
         uploads,
+        ollama_models: std::env::var_os("LUCAS_OLLAMA_MODELS").map(Into::into),
     };
     let addr = env_or("LUCAS_CORE_ADDR", "127.0.0.1:8000");
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     println!("LUCAS écoute sur {addr}");
-    axum::serve(listener, lucas_core::router(config))
+    axum::serve(listener, lucas_core::router_with_default_model(config))
         .with_graceful_shutdown(shutdown())
         .await
 }
