@@ -9,8 +9,10 @@ mod names;
 mod ollama;
 mod persona;
 mod providers;
+mod pull;
 mod sandbox;
 mod settings;
+mod setup;
 mod system;
 mod title;
 mod ui;
@@ -42,6 +44,9 @@ pub struct Config {
     /// Dossier partagé avec le bac à sable qui examine les fichiers joints ;
     /// `None` : pas de pièces jointes.
     pub uploads: Option<std::path::PathBuf>,
+    /// Dossier des modèles d'Ollama, pour effacer les téléchargements arrêtés ;
+    /// `None` : les fichiers partiels restent.
+    pub ollama_models: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone)]
@@ -54,9 +59,22 @@ struct App {
     settings: settings::Store,
     /// Réponses en cours ou récentes.
     jobs: jobs::Jobs,
+    /// Téléchargements en cours.
+    pulls: pull::Pulls,
 }
 
 pub fn router(config: Config) -> Router {
+    build(config).0
+}
+
+/// Comme `router`, et télécharge le modèle par défaut tant qu'il manque.
+pub fn router_with_default_model(config: Config) -> Router {
+    let (router, app) = build(config);
+    tokio::spawn(setup::ensure_default(app));
+    router
+}
+
+fn build(config: Config) -> (Router, App) {
     if let Some(data) = &config.data {
         import::clean(data);
     }
@@ -65,6 +83,7 @@ pub fn router(config: Config) -> Router {
     }
     let app = App {
         jobs: jobs::Jobs::default(),
+        pulls: pull::Pulls::default(),
         aliases: aliases::Aliases::load(config.data.as_ref().map(|d| d.join("aliases.json"))),
         settings: settings::Store::load(config.data.as_ref().map(|d| d.join("settings.json"))),
         config,
@@ -78,12 +97,15 @@ pub fn router(config: Config) -> Router {
             .build()
             .expect("client HTTP"),
     };
-    Router::new()
+    let router = Router::new()
         .merge(ui::routes())
         .route("/api/health", get(health))
         .route("/api/ready", get(ready))
         .route("/api/models", get(ollama::list).delete(ollama::remove))
-        .route("/api/models/pull", post(ollama::pull))
+        .route("/api/models/pull", post(pull::start).delete(pull::cancel))
+        .route("/api/models/pause", post(pull::pause))
+        .route("/api/models/pulls", get(pull::list))
+        .route("/api/instance", get(setup::instance))
         .route("/api/models/rename", post(ollama::rename))
         .route(
             "/api/models/import",
@@ -102,7 +124,8 @@ pub fn router(config: Config) -> Router {
             post(files::upload).layer(DefaultBodyLimit::disable()),
         )
         .layer(middleware::from_fn(guard::local_only))
-        .with_state(app)
+        .with_state(app.clone());
+    (router, app)
 }
 
 async fn health() -> Json<Value> {

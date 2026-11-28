@@ -65,7 +65,7 @@ fn relay(response: reqwest::Response, held: impl Send + 'static) -> Response {
 
 #[derive(Deserialize, Serialize)]
 pub struct Model {
-    name: String,
+    pub name: String,
     #[serde(default)]
     size: u64,
     /// Nom d'affichage choisi dans LUCAS.
@@ -74,11 +74,11 @@ pub struct Model {
 }
 
 #[derive(Deserialize)]
-struct Tags {
-    models: Vec<Model>,
+pub struct Tags {
+    pub models: Vec<Model>,
 }
 
-async fn installed(app: &App) -> Result<Tags, Failure> {
+pub async fn installed(app: &App) -> Result<Tags, Failure> {
     let url = format!("{}/api/tags", app.config.ollama_url);
     send(app.http.get(url))
         .await?
@@ -108,14 +108,7 @@ pub async fn list(State(app): State<App>) -> Result<Json<Value>, Failure> {
 
 #[derive(Deserialize, Serialize)]
 pub struct Target {
-    model: String,
-}
-
-pub async fn pull(State(app): State<App>, Json(target): Json<Target>) -> Result<Response, Failure> {
-    let url = format!("{}/api/pull", app.config.ollama_url);
-    let held = app.busy.reserve(&[&target.model]).ok_or_else(busy)?;
-    let response = send(app.http.post(url).json(&target)).await?;
-    Ok(relay(response, held))
+    pub model: String,
 }
 
 pub async fn remove(

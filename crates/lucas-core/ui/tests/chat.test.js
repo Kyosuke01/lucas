@@ -233,3 +233,177 @@ test('une réflexion sans réponse reste visible', () => {
   page([conversation]).run('conclude("c", "j", { failure: "", cancelled: false })');
   assert.match(conversation.messages[1].error, /sans produire de réponse/);
 });
+
+test('chaque discussion garde son modèle, déduit des réponses pour les anciennes', () => {
+  const { plain } = page();
+  assert.equal(plain('modelOf({ model: "b", messages: [{ role: "assistant", model: "a" }] })'), 'b');
+  assert.equal(plain('modelOf({ messages: [{ role: "assistant", model: "a" }, { role: "compact", model: "z" }] })'), 'a');
+});
+
+// Page où le sélecteur affiche « b » sur une discussion tenue avec « a ».
+function switching(confirmed, messages = [user('q'), assistant('r', { model: 'a' })]) {
+  const conversation = { id: 'c', messages };
+  const { context, run } = page([conversation]);
+  const asked = { modals: 0, synced: 0, requests: [] };
+  Object.assign(context, {
+    $: () => ({ value: 'b', hidden: true, classList: { add() {} } }),
+    modal: async () => { asked.modals += 1; return confirmed; },
+    syncModel: () => { asked.synced += 1; },
+    asked,
+  });
+  run('availableModels = ["a", "b"]; updateSend = () => {};');
+  run('request = (c, role, model, history, extra) => asked.requests.push({ role, model, ...extra });');
+  return { conversation, asked, run };
+}
+
+test('changer de modèle demande confirmation puis fait résumer par l\'ancien', async () => {
+  const accepted = switching(true);
+  await accepted.run('changeModel()');
+  assert.equal(accepted.conversation.model, 'b');
+  const [sent] = accepted.asked.requests;
+  assert.deepEqual([sent.role, sent.model, sent.switched], ['compact', 'a', 'a']);
+
+  const refused = switching(false);
+  await refused.run('changeModel()');
+  assert.equal(refused.conversation.model, undefined);
+  assert.equal(refused.asked.requests.length, 0);
+  assert.equal(refused.asked.synced, 1);
+});
+
+test('sans réponse en mémoire, le modèle change sans confirmation', async () => {
+  const { conversation, asked, run } = switching(true, [user('q')]);
+  conversation.model = 'a';
+  await run('changeModel()');
+  assert.equal(conversation.model, 'b');
+  assert.deepEqual([asked.modals, asked.requests.length], [0, 0]);
+});
+
+test('le résumé d\'un changement de modèle se garde ; son échec rend l\'ancien', () => {
+  const finished = (content, outcome) => {
+    const conversation = { id: 'c', model: 'b', messages: [user('q'), assistant('r'),
+      { role: 'compact', content, job: 'j', before: 1, switched: 'a' }] };
+    page([conversation]).run(`conclude("c", "j", ${JSON.stringify(outcome)})`);
+    return conversation;
+  };
+  const kept = finished('résumé plus long que la discussion', { failure: '', cancelled: false });
+  assert.deepEqual([kept.model, kept.messages.length], ['b', 3]);
+  for (const outcome of [{ failure: 'panne', cancelled: false }, { failure: '', cancelled: true }]) {
+    const dropped = finished('x', outcome);
+    assert.deepEqual([dropped.model, dropped.messages.length], ['a', 2]);
+  }
+});
+
+test('un ancien modèle en échec laisse le nouveau résumer', async () => {
+  const { conversation, asked, run } = switching(true);
+  conversation.failedWriter = 'a';
+  await run('changeModel()');
+  assert.equal(asked.requests[0].model, 'b');
+});
+
+test('une question devenue périmée ne change rien', async () => {
+  for (const change of ['current.model = "c"', 'availableModels = ["a"]']) {
+    const { asked, run } = switching(true);
+    run(`modal = async () => { ${change}; return true; }`);
+    await run('changeModel()');
+    assert.equal(asked.requests.length, 0, change);
+  }
+});
+
+test('modelOf : la dernière réponse qui nomme un modèle', () => {
+  const { plain } = page();
+  assert.equal(plain('modelOf({ messages: [{ role: "assistant", model: "a" }, { role: "assistant", model: "b" }, { role: "assistant" }] })'), 'b');
+});
+
+test('fin d\'un changement : résumé vide, échec, arrêt et réussite', () => {
+  const end = (content, outcome, extra = { switched: 'a' }, writer = undefined) => {
+    const conversation = { id: 'c', model: 'b', ...(writer && { failedWriter: writer }), messages: [user('q'), assistant('r'),
+      { role: 'compact', content, job: 'j', before: 9000, ...extra }] };
+    const { context, run, calls } = page([conversation]);
+    context.$ = () => ({ hidden: false, classList: { add() {} } });
+    run(`conclude("c", "j", ${JSON.stringify(outcome)})`);
+    return { conversation, calls };
+  };
+  const ok = { failure: '', cancelled: false };
+  const empty = end('', ok);
+  assert.deepEqual([empty.conversation.model, empty.conversation.messages.length], ['a', 2]);
+  assert.deepEqual(empty.calls.activity, ['Changement de modèle annulé.']);
+  const failed = end('x', { failure: 'panne', cancelled: false });
+  assert.equal(failed.conversation.failedWriter, 'a');
+  assert.deepEqual(failed.calls.notices, ['Changement de modèle annulé. panne']);
+  assert.equal(end('x', { failure: '', cancelled: true }).conversation.failedWriter, undefined);
+  const done = end('résumé', ok, undefined, 'a');
+  assert.equal(done.conversation.failedWriter, undefined);
+  assert.deepEqual(done.calls.activity, ['Modèle changé.']);
+  // Un simple /compact ne l'efface pas.
+  assert.equal(end('résumé', ok, {}, 'a').conversation.failedWriter, 'a');
+});
+
+test('modèle inconnu ou identique : aucune question, choix enregistré', async () => {
+  for (const messages of [[user('q'), assistant('r')], [user('q'), assistant('r', { model: 'b' })]]) {
+    const { conversation, asked, run } = switching(true, messages);
+    run('persist = () => { asked.persisted = true; }');
+    await run('changeModel()');
+    assert.deepEqual([asked.modals, conversation.model, asked.persisted], [0, 'b', true]);
+  }
+});
+
+test('ancien modèle disparu : prévenu, le nouveau résume sans les images', async () => {
+  const { asked, run } = switching(true, [user('12345678', [{ id: 'f', name: 'a', kind: 'k', size: 1, views: 1 }]), assistant('r', { model: 'a' })]);
+  run('availableModels = ["b"]; request = (c, role, model, history, extra) => asked.requests.push({ model, history, ...extra });');
+  run('modal = async (question) => { asked.question = question; return true; }');
+  await run('changeModel()');
+  const [sent] = asked.requests;
+  assert.equal(sent.model, 'b');
+  assert.equal(sent.history.length, 2);
+  assert.ok(sent.history.every((m) => !('attach' in m)));
+  assert.ok(sent.before > 0);
+  assert.equal(asked.question.text.length, 3);
+  assert.equal(asked.question.cancel, true);
+});
+
+test('autre discussion ou réponse en cours pendant la question : rien ne change', async () => {
+  for (const change of ['current = { id: "d", model: "a", messages: [] }', 'runs.set("c", {})']) {
+    const { asked, run } = switching(true);
+    run(`modal = async () => { ${change}; return true; }`);
+    await run('changeModel()');
+    assert.equal(asked.requests.length, 0, change);
+  }
+});
+
+test('sur l\'accueil, le choix est mémorisé', async () => {
+  const { context, run } = page();
+  const saved = [];
+  Object.assign(context, { $: () => ({ value: 'b' }), save: (key, value) => saved.push(value), MODEL_STORE: 'm' });
+  run('updateSend = () => {}');
+  await run('changeModel()');
+  assert.deepEqual(saved, ['b']);
+});
+
+test('un modèle indisponible n\'est pas utilisable', () => {
+  const { context, run } = page();
+  context.$ = () => ({ value: 'a', selectedOptions: [{ dataset: { missing: '' } }] });
+  assert.equal(run('chosenModel()'), '');
+  context.$ = () => ({ value: 'a', selectedOptions: [{ dataset: {} }] });
+  assert.equal(run('chosenModel()'), 'a');
+});
+
+test('modifier un message pendant le changement rend l\'ancien modèle', () => {
+  const conversation = { id: 'c', model: 'b', messages: [user('q'), assistant('r'),
+    { role: 'compact', content: '', job: 'j', switched: 'a' }] };
+  const { context, run } = page([conversation]);
+  const nodes = [];
+  const asked = [];
+  Object.assign(context, {
+    element: () => { const node = { append() {}, setAttribute() {}, value: 'q2' }; nodes.push(node); return node; },
+    $: () => ({ value: 'b' }),
+    previews: { remove() {} },
+    fileIds: () => [],
+    api: async () => {},
+    asked,
+  });
+  run('request = (c, role, model) => asked.push(model); runs.set("c", { job: "j", controller: {} });');
+  run('editing = { id: "c", index: 0, draft: "q" }; editForm(current.messages[0], 0)');
+  nodes[0].onsubmit({ preventDefault() {} });
+  assert.equal(conversation.model, 'a');
+  assert.deepEqual(asked, ['a']);
+});
