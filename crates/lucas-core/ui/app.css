@@ -28,6 +28,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { display: inline-flex; align-items: center; justify-content: center; gap: 10px; border: 0; background: none; cursor: pointer; border-radius: 8px; }
 button:disabled { cursor: default; }
 :focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+/* Champs : aucun contour au focus. */
+input:focus, input:focus-visible, textarea:focus, textarea:focus-visible, select:focus, select:focus-visible { outline: none; }
 .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .mark { color: var(--amber); stroke-width: 2.2; }
 .mark .core { fill: currentColor; stroke: none; }
@@ -149,7 +151,6 @@ pre { margin: 12px 0; padding: 12px 14px; overflow-x: auto; border: 1px solid va
 
 #external { flex: none; margin-top: -12px; margin-bottom: 12px; text-align: center; }
 #composer { flex: none; margin-bottom: 20px; padding: 10px 10px 8px; border: 1px solid var(--line); border-radius: 18px; background: var(--raised); box-shadow: 0 6px 24px light-dark(#171d2b12, #0000002e); }
-#composer:focus-within { border-color: var(--amber); }
 #composer textarea { margin-top: 0; min-height: 28px; }
 textarea { display: block; width: 100%; min-height: 40px; max-height: 200px; padding: 6px 8px; border: 0; background: none; resize: none; }
 #composer textarea:focus-visible, .select select:focus-visible { outline: none; }
@@ -206,7 +207,7 @@ summary { width: fit-content; margin-bottom: 12px; color: var(--muted); font-siz
 code { font: 12px ui-monospace, Menlo, Consolas, monospace; padding: 1px 5px; border-radius: 5px; background: var(--soft); }
 #add + .hint { margin: 8px 0 20px; line-height: 1.9; }
 .drop { display: grid; justify-items: center; gap: 2px; padding: 22px 16px; border: 1.5px dashed var(--line); border-radius: 12px; text-align: center; overflow-wrap: anywhere; cursor: pointer; }
-.drop:hover, .drop.over, .drop:focus-within { border-color: var(--amber); background: var(--raised); }
+.drop:hover, .drop.over { border-color: var(--amber); background: var(--raised); }
 .drop .icon { width: 24px; height: 24px; margin-bottom: 6px; color: var(--accent-text); }
 #import-confirm { margin-top: 10px; }
 .label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
