@@ -10,7 +10,8 @@ use crate::{
 };
 use axum::{Json, extract::State};
 use serde_json::{Value, json};
-use std::{io::Read, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
+use tokio::io::AsyncReadExt;
 
 /// Fichier posé quand le modèle par défaut est installé : pas de nouveau téléchargement
 /// si l'utilisateur le supprime ensuite.
@@ -18,28 +19,30 @@ const MARKER: &str = "default-model.ok";
 const ID_FILE: &str = "instance";
 
 /// Identifiant créé avec le dossier de données : neuf après `docker compose down -v`.
-fn instance_id(data: &Path) -> std::io::Result<String> {
+async fn instance_id(data: &Path) -> std::io::Result<String> {
     let path = data.join(ID_FILE);
-    if let Ok(id) = std::fs::read_to_string(&path) {
+    if let Ok(id) = tokio::fs::read_to_string(&path).await {
         let id = id.trim();
         if !id.is_empty() {
             return Ok(id.to_string());
         }
     }
     let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    tokio::fs::File::open("/dev/urandom")
+        .await?
+        .read_exact(&mut bytes)
+        .await?;
     let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::write(&path, &id)?;
+    tokio::fs::write(&path, &id).await?;
     Ok(id)
 }
 
 /// `{"id": …}`, ou `null` sans dossier de données.
 pub async fn instance(State(app): State<App>) -> Json<Value> {
-    let id = app
-        .config
-        .data
-        .as_deref()
-        .and_then(|data| instance_id(data).ok());
+    let id = match app.config.data.as_deref() {
+        Some(data) => instance_id(data).await.ok(),
+        None => None,
+    };
     Json(json!({ "id": id }))
 }
 
@@ -59,7 +62,7 @@ pub async fn ensure_default(app: App) {
                 .any(|m| canonical(&m.name) == canonical(&model))
             {
                 if let Some(marker) = &marker {
-                    let _ = std::fs::write(marker, &model);
+                    let _ = tokio::fs::write(marker, &model).await;
                 }
                 return;
             }
