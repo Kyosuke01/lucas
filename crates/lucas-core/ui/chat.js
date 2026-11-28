@@ -62,6 +62,63 @@ function contextFor(messages) {
 // Le texte est estimé : environ 4 caractères par jeton.
 const estimateTokens = (history) => Math.ceil(history.reduce((sum, m) => sum + m.content.length, 0) / 4);
 
+// ── Modèle de la discussion ──────────────────────────────────────────────────
+
+// Chaque discussion garde le sien ; les anciennes reprennent celui de leur dernière réponse.
+const modelOf = ({ model, messages }) =>
+  model ?? messages.findLast((m) => m.role === 'assistant' && m.model)?.model;
+
+// Le modèle choisi, s'il peut répondre.
+function chosenModel() {
+  const select = $('model');
+  return select.selectedOptions?.[0]?.dataset.missing === undefined ? select.value : '';
+}
+
+// Changer en cours de discussion : le nouveau modèle ne repart que d'un résumé.
+async function changeModel() {
+  const next = $('model').value;
+  if (!current) {
+    save(MODEL_STORE, next);
+    updateSend();
+    return;
+  }
+  const { id } = current;
+  const previous = modelOf(current);
+  // Sans réponse, il n'y a aucune mémoire à perdre.
+  const answered = contextFor(current.messages).some((m) => m.role === 'assistant');
+  if (previous && previous !== next && answered) {
+    // L'ancien modèle résume ce qu'il connaît ; disparu ou en échec, le nouveau s'en charge.
+    const keeps = availableModels.includes(previous) && current.failedWriter !== previous;
+    const writer = keeps ? previous : next;
+    const ok = await modal({
+      title: 'Changer de modèle ?',
+      text: [
+        'Le nouveau modèle n\'aura pas la discussion précédente en mémoire.',
+        'Il continuera à partir d\'un résumé : des détails et les images jointes peuvent se perdre.',
+        ...(keeps ? [] : ['L\'ancien modèle ne peut pas résumer : le nouveau relira la discussion pour le faire.']),
+      ],
+      ok: 'Changer de modèle',
+      cancel: true,
+    });
+    // Pendant la question : autre discussion, autre onglet ou modèle disparu.
+    const outdated = current?.id !== id || runs.has(id) || modelOf(current) !== previous;
+    if (!ok || outdated || !availableModels.includes(next)) {
+      syncModel();
+      updateSend();
+      return;
+    }
+    const history = contextFor(current.messages);
+    // Les images ne se résument pas.
+    for (const message of history) delete message.attach;
+    current.model = next;
+    request(current, 'compact', writer, history, { before: estimateTokens(history), switched: previous });
+  } else {
+    current.model = next;
+    persist(current);
+  }
+  updateSend();
+}
+
 // ── Réponses ─────────────────────────────────────────────────────────────────
 
 // Seul le dernier message illustré emporte ses images : elles pèsent lourd.
@@ -186,14 +243,26 @@ function conclude(id, job, { failure, cancelled }) {
     reply.content = reply.content.split('</think>').at(-1).trim();
     const after = estimateTokens(contextFor(conversation.messages));
     reply.saved = reply.before - after;
-    if (cancelled || failure || !reply.content || reply.saved <= 0) {
+    // Changement de modèle : le résumé se garde, même plus long que la discussion.
+    if (cancelled || failure || !reply.content || (!reply.switched && reply.saved <= 0)) {
       remove();
-      if (shown) {
-        if (failure) notice(failure);
-        else setActivity(cancelled ? 'Résumé annulé.' : 'Rien à gagner : la discussion est déjà courte.', true);
+      // Sans résumé, la discussion reste à son ancien modèle.
+      if (reply.switched) {
+        conversation.model = reply.switched;
+        if (failure) conversation.failedWriter = reply.switched;
       }
-    } else if (shown) {
-      setActivity(`Discussion résumée : environ ${count(reply.saved)} jetons économisés.`);
+      if (shown) {
+        const dropped = reply.switched ? 'Changement de modèle annulé.' : 'Résumé annulé.';
+        const useless = reply.switched || cancelled ? dropped : 'Rien à gagner : la discussion est déjà courte.';
+        if (failure) notice(reply.switched ? `${dropped} ${failure}` : failure);
+        else setActivity(useless, true);
+      }
+    } else {
+      if (reply.switched) delete conversation.failedWriter;
+      if (shown) {
+        setActivity(reply.switched ? 'Modèle changé.'
+          : `Discussion résumée : environ ${count(reply.saved)} jetons économisés.`, Boolean(reply.switched));
+      }
     }
   } else {
     if (cancelled) reply.interrupted = true;
@@ -277,6 +346,7 @@ function send(text, files = []) {
     current = { id: newId(), title, messages: [] };
     conversations.unshift(current);
   }
+  current.model = model;
   const message = { role: 'user', content: text };
   if (files.length) message.files = files;
   current.messages.push(message);
@@ -331,7 +401,7 @@ $('composer').onsubmit = (event) => {
   event.preventDefault();
   if (current && runs.has(current.id)) return stopRun(current.id);
   const text = $('input').value.trim();
-  if (!$('model').value || attachments.busy()) return;
+  if (!chosenModel() || attachments.busy()) return;
   const command = COMMANDS.find((c) => c.name === text);
   if (!command && !text && !attachments.ready()) return;
   $('input').value = '';
@@ -381,7 +451,8 @@ function updateSend() {
   button.querySelector('use').setAttribute('href', busy ? '#i-stop' : '#i-send');
   button.classList.toggle('stop', busy);
   const empty = !$('input').value.trim() && !attachments.ready();
-  button.disabled = !busy && (empty || attachments.busy() || !$('model').value);
+  button.disabled = !busy && (empty || attachments.busy() || !chosenModel());
+  $('model').disabled = busy;
 }
 
 // ── Affichage des messages ───────────────────────────────────────────────────
@@ -501,27 +572,35 @@ function editForm(message, index) {
   form.onsubmit = (event) => {
     event.preventDefault();
     const content = input.value.trim();
-    if ((!content && !message.files) || !$('model').value) return;
+    if ((!content && !message.files) || !chosenModel()) return;
     const conversation = current;
+    // Résumé de changement de modèle interrompu : retour à l'ancien, qui connaît la suite.
+    const unfinished = conversation.messages.slice(index).find((m) => m.job && m.switched);
+    if (unfinished) conversation.model = unfinished.switched;
+    const model = unfinished ? unfinished.switched : $('model').value;
     dropRun(conversation.id);
     editing = null;
     const dropped = conversation.messages.splice(index, conversation.messages.length - index, { ...message, content });
     previews.remove(fileIds(dropped.slice(1)));
-    request(conversation, 'assistant', $('model').value, contextFor(conversation.messages));
+    request(conversation, 'assistant', model, contextFor(conversation.messages));
   };
   return form;
 }
 
 function compactNode(message) {
-  const { content, job, saved } = message;
+  const { content, job, saved, switched } = message;
   const node = element('div', 'message compact');
-  node.append(element('span', 'bubble command', '/compact'));
+  // Un changement de modèle n'est pas une commande tapée.
+  if (!switched) node.append(element('span', 'bubble command', '/compact'));
   if (job) {
     node.dataset.job = job;
     node.append(element('p', 'divider', 'Résumé de la discussion en cours…'));
   } else {
     const details = element('details', 'summary');
-    details.append(element('summary', '', `Discussion résumée · environ ${count(saved)} jetons économisés`));
+    const title = switched
+      ? 'Modèle changé · la suite repart de ce résumé'
+      : `Discussion résumée · environ ${count(saved)} jetons économisés`;
+    details.append(element('summary', '', title));
     const body = element('div', 'markdown');
     body.append(...markdown.render(content));
     details.append(body);
