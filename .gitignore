@@ -70,3 +70,6 @@ Desktop.ini
 *.swp
 *.swo
 *~
+
+# Modèles locaux (dossier de données Ollama de la machine)
+modeles/
