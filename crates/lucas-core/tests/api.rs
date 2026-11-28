@@ -1288,3 +1288,46 @@ async fn the_instance_identifier_belongs_to_the_data() {
     let _ = std::fs::remove_dir_all(first);
     let _ = std::fs::remove_dir_all(second);
 }
+
+#[tokio::test]
+async fn removing_a_model_also_removes_its_stale_partials() {
+    let url = fake_ollama().await;
+    let models = temporary_data("sweep");
+    let blobs = models.join("blobs");
+    std::fs::create_dir_all(&blobs).unwrap();
+    let stale = format!("sha256-{}", "a".repeat(64));
+    let shared = format!("sha256-{}", "b".repeat(64));
+    let manifest = models.join("manifests/registry.ollama.ai/library/autre");
+    std::fs::create_dir_all(&manifest).unwrap();
+    let kept_by_manifest = format!("sha256:{}", "b".repeat(64));
+    std::fs::write(
+        manifest.join("1b"),
+        json!({ "layers": [{ "digest": kept_by_manifest }] }).to_string(),
+    )
+    .unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let mut paths = Vec::new();
+    for name in [format!("{stale}-partial-0"), format!("{shared}-partial")] {
+        let path = blobs.join(name);
+        std::fs::write(&path, "x").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        paths.push(path);
+    }
+    let app = router(Config {
+        model: "a".into(),
+        ollama_url: url,
+        data: None,
+        uploads: None,
+        ollama_models: Some(models.clone()),
+    });
+    let delete = request("DELETE", "/api/models", json!({ "model": "a:1b" }));
+    assert_eq!(run(&app, delete).await.0, StatusCode::NO_CONTENT);
+    assert!(!paths[0].exists(), "partiel non utilisé retiré");
+    assert!(paths[1].exists(), "partiel d'un modèle installé gardé");
+    let _ = std::fs::remove_dir_all(models);
+}
