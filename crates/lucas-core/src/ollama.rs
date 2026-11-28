@@ -117,6 +117,21 @@ pub async fn remove(
 ) -> Result<StatusCode, Failure> {
     let url = format!("{}/api/delete", app.config.ollama_url);
     send(app.http.delete(url).json(&target)).await?;
+    if let Some(models) = app.config.ollama_models.clone() {
+        // Les partiels laissés par ce modèle ne servent plus à rien : on les retire.
+        let _gate = crate::pull::gate(&app).await;
+        let claimed = crate::pull::claimed(&app);
+        let swept = tokio::task::spawn_blocking(move || {
+            crate::pull::sweep_partials(&models, &claimed, crate::pull::SWEEP_AGE)
+        })
+        .await;
+        match swept {
+            Ok(Ok(count)) if count > 0 => eprintln!("{count} fichier(s) partiel(s) retiré(s)"),
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => eprintln!("Partiels non retirés : {error}"),
+            Err(error) => eprintln!("Partiels non retirés : {error}"),
+        }
+    }
     // Un modèle réinstallé plus tard repart sous son propre nom.
     if let Err(error) = app.aliases.set(&target.model, None) {
         eprintln!("Nom d'affichage non effacé : {error}");
