@@ -25,6 +25,9 @@ use std::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+/// Âge minimal d'un partiel avant qu'on le croie abandonné : un téléchargement en cours l'écrit sans cesse.
+pub const SWEEP_AGE: Duration = Duration::from_secs(600);
+
 /// Ollama peut encore écrire un instant après la coupure : deux passages.
 const SETTLE: [Duration; 2] = [Duration::from_millis(500), Duration::from_millis(1500)];
 
@@ -132,6 +135,55 @@ fn plan(models: &Path, digests: &HashSet<String>) -> std::io::Result<Vec<PathBuf
         }
     }
     Ok(found)
+}
+
+/// Porte des nettoyages : aucun téléchargement n'y commence pendant qu'on efface.
+pub async fn gate(app: &App) -> tokio::sync::MutexGuard<'_, ()> {
+    app.pulls.1.lock().await
+}
+
+/// Empreintes que tiennent les téléchargements en cours ou en pause.
+pub fn claimed(app: &App) -> HashSet<String> {
+    let mut digests = HashSet::new();
+    for running in lock(&app.pulls.0).values() {
+        digests.extend(lock(&running.digests).iter().cloned());
+    }
+    digests
+}
+
+/// Efface les fichiers partiels que plus aucun modèle ni téléchargement ne tient, et
+/// qui n'ont pas bougé depuis `min_age`. Renvoie leur nombre.
+pub fn sweep_partials(
+    models: &Path,
+    claimed: &HashSet<String>,
+    min_age: Duration,
+) -> std::io::Result<usize> {
+    let mut used = String::new();
+    manifests(&models.join("manifests"), &mut used)?;
+    let entries = match std::fs::read_dir(models.join("blobs")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    let mut removed = 0;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some((blob, _)) = name.split_once("-partial") else {
+            continue;
+        };
+        let digest = blob.replacen('-', ":", 1);
+        if used.contains(&digest) || claimed.contains(&digest) {
+            continue;
+        }
+        let age = entry.metadata()?.modified()?.elapsed().unwrap_or_default();
+        if age < min_age {
+            continue;
+        }
+        std::fs::remove_file(entry.path())?;
+        removed += 1;
+    }
+    Ok(removed)
 }
 
 /// Efface les fichiers d'un téléchargement arrêté, sans toucher à ceux des autres,
