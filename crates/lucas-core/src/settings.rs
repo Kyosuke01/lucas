@@ -1,13 +1,12 @@
-//! Réglages, enregistrés dans le volume de données. Les clés d'API n'en sortent
+//! Réglages, enregistrés dans le volume de données (chiffrés avec un mot de passe). Les clés d'API n'en sortent
 //! jamais vers le navigateur.
 
-use crate::{App, ollama::Failure};
+use crate::{App, ollama::Failure, vault::Vault};
 use axum::{Json, extract::State, http::StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs, io,
-    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -36,16 +35,28 @@ pub struct Settings {
 #[derive(Clone, Default)]
 pub struct Store {
     file: Option<PathBuf>,
+    vault: Vault,
     current: Arc<Mutex<Settings>>,
 }
 
 impl Store {
-    pub fn load(file: Option<PathBuf>) -> Self {
-        let current = file.as_deref().map(read_file).unwrap_or_default();
-        Self {
+    pub fn load(file: Option<PathBuf>, vault: Vault) -> Self {
+        let store = Self {
             file,
-            current: Arc::new(Mutex::new(current)),
-        }
+            vault,
+            current: Arc::default(),
+        };
+        store.reload();
+        store
+    }
+
+    /// Relit le fichier. Verrouillé, il attend le mot de passe.
+    pub fn reload(&self) {
+        let Some(file) = self.file.as_deref().filter(|_| !self.vault.is_locked()) else {
+            return;
+        };
+        let read = read_file(&self.vault, file);
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = read;
     }
 
     pub fn get(&self) -> Settings {
@@ -110,13 +121,18 @@ impl Store {
             ));
         }
         if let Some(path) = &self.file {
-            write_private(path, &new).map_err(|e| {
+            self.write(path, &new).map_err(|e| {
                 let message = format!("Réglages non enregistrés : {e}");
                 Failure(StatusCode::INTERNAL_SERVER_ERROR, message)
             })?;
         }
         *current = new;
         Ok(())
+    }
+
+    /// Fichier lisible par LUCAS seul (il contient les clés), remplacé d'un coup.
+    fn write(&self, path: &Path, settings: &Settings) -> io::Result<()> {
+        self.vault.write(path, &serde_json::to_vec(settings)?)
     }
 }
 
@@ -135,29 +151,18 @@ fn private_transport(url: &str) -> bool {
 }
 
 /// Un fichier illisible est mis de côté, pour ne pas écraser les clés.
-fn read_file(path: &Path) -> Settings {
-    let Ok(bytes) = fs::read(path) else {
-        return Settings::default();
-    };
-    serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+fn read_file(vault: &Vault, path: &Path) -> Settings {
+    let aside = |error: &dyn std::fmt::Display| {
         eprintln!("Réglages illisibles, mis de côté : {error}");
         let _ = fs::rename(path, path.with_extension("bak"));
         Settings::default()
-    })
-}
-
-/// Fichier lisible par LUCAS seul (il contient les clés), remplacé d'un coup.
-fn write_private(path: &Path, settings: &Settings) -> io::Result<()> {
-    let temporary = path.with_extension("tmp");
-    let _ = fs::remove_file(&temporary);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(&temporary)?
-        .write_all(&serde_json::to_vec(settings)?)?;
-    fs::rename(temporary, path)
+    };
+    match vault.read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| aside(&error)),
+        // Chiffré mais altéré.
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => aside(&error),
+        Err(_) => Settings::default(),
+    }
 }
 
 /// Les réglages sans les clés : seulement leur présence.

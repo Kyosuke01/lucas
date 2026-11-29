@@ -78,7 +78,7 @@ async function deleteConversation(conversation) {
   previews.remove(fileIds(conversation.messages));
   conversations = conversations.filter((c) => c.id !== conversation.id);
   if (current?.id === conversation.id) current = null;
-  save(STORE, load(STORE, []).filter((c) => c.id !== conversation.id));
+  amend(STORE, (stored) => stored.filter((c) => c.id !== conversation.id));
   render();
 }
 
