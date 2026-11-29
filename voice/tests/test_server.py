@@ -9,6 +9,8 @@ import threading
 import unittest
 from http.client import HTTPConnection
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import server as voice  # noqa: E402
@@ -18,17 +20,23 @@ class FakeEngine:
     def __init__(self):
         self.heard = []
         self.said = []
+        self.languages = []
+        self.voices = []
+        self.calls = []
 
-    def transcribe(self, audio):
+    def transcribe(self, audio, language, call=False):
         if audio == b"illisible":
             raise voice.Refused("Enregistrement illisible.")
         if audio == b"panne":
             raise RuntimeError("secret interne")
         self.heard.append(audio)
+        self.languages.append(language)
+        self.calls.append(call)
         return "bonjour"
 
-    def speak(self, text):
+    def speak(self, text, voice):
         self.said.append(text)
+        self.voices.append(voice)
         return b"RIFFfaux"
 
 
@@ -57,6 +65,117 @@ class BoundedTest(unittest.TestCase):
         with self.assertRaisesRegex(voice.Refused, "trop long"):
             voice.bounded(endless, limit=4)
         self.assertEqual(read, [0, 1])
+
+
+class EngineTest(unittest.TestCase):
+    """Le vrai moteur, avec de faux modules à la place des modèles."""
+
+    def setUp(self):
+        self.loaded, self.calls = [], []
+        test = self
+
+        class Model:
+            def __init__(self, directory, **options):
+                pass
+
+            def transcribe(self, samples, **options):
+                test.calls.append(("transcribe", samples, options))
+                return [SimpleNamespace(text=" Bonjour "), SimpleNamespace(text="toi ")], None
+
+        class Voice:
+            @staticmethod
+            def load(path):
+                test.loaded.append(os.path.basename(path))
+                return Voice()
+
+            def synthesize_wav(self, text, wav, syn_config=None):
+                test.calls.append(("speak", text, syn_config))
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(22050)
+                wav.writeframes(b"ab")
+
+        class Samples(list):
+            def reshape(self, *_):
+                return self
+
+            def clip(self, *_):
+                return self
+
+            def __mul__(self, _):
+                return self
+
+            def astype(self, _):
+                return SimpleNamespace(tobytes=lambda: b"cd")
+
+        class Natural:
+            sample_rate = 44100
+
+            def __init__(self, **options):
+                test.natural_options = options
+
+            def get_voice_style(self, voice_name):
+                return f"style-{voice_name}"
+
+            def synthesize(self, text, **options):
+                test.natural.append((text, options))
+                return Samples(), None
+
+        self.natural = []
+        modules = {
+            "supertonic": SimpleNamespace(TTS=Natural),
+            "onnxruntime": SimpleNamespace(disable_telemetry_events=lambda: None),
+            "faster_whisper": SimpleNamespace(WhisperModel=Model),
+            "piper": SimpleNamespace(PiperVoice=Voice, SynthesisConfig=lambda **kw: kw),
+        }
+        patch = mock.patch.dict(sys.modules, modules)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.engine = voice.Engine("w", "v")
+
+    def test_the_natural_voice_works_offline_in_both_languages(self):
+        self.assertFalse(self.natural_options["auto_download"])
+        self.natural.clear()
+        self.assertTrue(self.engine.speak("a", "claire").startswith(b"RIFF"))
+        self.engine.speak("b", "claire-en")
+        self.assertEqual(
+            [(text, o["lang"], o["voice_style"], o["total_steps"]) for text, o in self.natural],
+            [("a", "fr", "style-F1", 5), ("b", "en", "style-F1", 5)],
+        )
+
+    def test_hesitations_are_prepared_once_in_better_quality(self):
+        # Écrites en dur : comparer la liste à elle-même ne prouverait rien.
+        phrases = [
+            "Hmm, alors…", "Euh… voyons…", "Alors, attends…",
+            "Laisse-moi réfléchir…", "Je réfléchis à la question…", "Oui ?",
+        ]
+        self.assertEqual([text for text, _ in self.natural], phrases)
+        self.assertEqual({o["total_steps"] for _, o in self.natural}, {16})
+        self.natural.clear()
+        self.assertTrue(self.engine.speak(phrases[0], "claire").startswith(b"RIFF"))
+        self.assertEqual(self.natural, [])
+        # Une autre voix ne reprend pas l'enregistrement de celle-ci.
+        self.engine.speak(phrases[0], "siwis")
+        self.assertEqual(self.calls[-1][0], "speak")
+
+    def test_each_voice_uses_its_file_and_speaker_once_loaded(self):
+        for name in ["siwis", "pierre", "alba", "pierre"]:
+            self.assertTrue(self.engine.speak("a", name).startswith(b"RIFF"))
+        self.assertEqual(self.loaded, ["siwis.onnx", "upmc.onnx", "alba.onnx"])
+        speakers = [call[2] for call in self.calls]
+        self.assertEqual(speakers, [None, {"speaker_id": 1}, None, {"speaker_id": 1}])
+
+    def test_transcribes_in_the_asked_language(self):
+        with mock.patch.object(voice, "decode", return_value=[0.0]):
+            self.assertEqual(self.engine.transcribe(b"a", "en"), "Bonjour toi")
+        heard = {"language": "en", "vad_filter": True, "hotwords": None}
+        self.assertEqual(self.calls[0][2], heard)
+        with mock.patch.object(voice, "decode", return_value=[0.0]):
+            self.engine.transcribe(b"a", "fr", call=True)
+        self.assertEqual(self.calls.pop()[2]["hotwords"], "Dis Lucas")
+        with mock.patch.object(voice, "decode", return_value=[]):
+            self.assertEqual(self.engine.transcribe(b"a", "en"), "")
+        self.assertEqual(len(self.calls), 1)
 
 
 class ServerTest(unittest.TestCase):
@@ -104,6 +223,29 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(answer, (200, "audio/wav", b"RIFFfaux"))
         self.assertEqual(self.engine.said, ["Salut"])
 
+    def test_uses_the_chosen_language_and_voice(self):
+        self.call("POST", "/transcribe", b"audio")
+        self.call("POST", "/transcribe?language=en", b"audio")
+        self.assertEqual(self.engine.languages, ["fr", "en"])
+        self.call("POST", "/transcribe?language=fr&call=1", b"audio")
+        self.assertEqual(self.engine.calls, [False, False, True])
+        self.call("POST", "/speak", json.dumps({"text": "a"}))
+        self.call("POST", "/speak", json.dumps({"text": "a", "voice": "alba"}))
+        self.assertEqual(self.engine.voices, ["claire", "alba"])
+
+    def test_refuses_unknown_language_and_voice(self):
+        answer = self.call("POST", "/transcribe?language=de", b"audio")
+        self.assertEqual(self.error(answer), (400, "Langue inconnue."))
+        for name in ["../siwis", 3, ["alba"]]:
+            answer = self.call("POST", "/speak", json.dumps({"text": "a", "voice": name}))
+            self.assertEqual(self.error(answer), (400, "Voix inconnue."))
+        self.assertEqual((self.engine.heard, self.engine.said), ([], []))
+
+    def test_downloads_every_offered_voice(self):
+        source = (Path(__file__).resolve().parent.parent / "download.py").read_text()
+        for file, _ in voice.VOICES.values():
+            self.assertIn(f'"{file}": "', source)
+
     def test_refuses_bad_speech_requests(self):
         for body, message in [
             ("pas du json", "Texte illisible."),
@@ -135,9 +277,39 @@ class ServerTest(unittest.TestCase):
             (500, "La voix a échoué."),
         )
 
+    def test_refuses_to_queue_without_end(self):
+        release, entered = threading.Event(), threading.Semaphore(0)
+
+        def slow(audio, language, call):
+            entered.release()
+            release.wait(5)
+            return "ok"
+
+        self.engine.transcribe = slow
+        answers = []
+        send = lambda: answers.append(self.call("POST", "/transcribe", b"a")[0])
+        waiting = [threading.Thread(target=send) for _ in range(8)]
+        for thread in waiting:
+            thread.start()
+        for _ in waiting:
+            self.assertTrue(entered.acquire(timeout=5))
+        self.assertEqual(
+            self.error(self.call("POST", "/transcribe", b"a")),
+            (503, "La voix est occupée."),
+        )
+        # La santé du service reste lisible.
+        self.assertEqual(self.call("GET", "/health")[0], 200)
+        release.set()
+        for thread in waiting:
+            thread.join(5)
+        self.assertEqual(answers, [200] * 8)
+        # Les places sont rendues.
+        self.assertEqual(self.call("POST", "/transcribe", b"a")[0], 200)
+
     def test_unknown_addresses(self):
         self.assertEqual(self.call("GET", "/")[0], 404)
-        self.assertEqual(self.call("POST", "/autre", b"x")[0], 404)
+        # Sans corps : refusé avant lecture, son envoi pouvait couper la liaison.
+        self.assertEqual(self.call("POST", "/autre")[0], 404)
 
 
 if __name__ == "__main__":

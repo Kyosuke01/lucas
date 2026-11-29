@@ -97,6 +97,10 @@ async fn serves_the_interface() {
         ("/favicon.svg", "image/svg+xml", "<svg"),
         ("/companion.js", "text/javascript", "companion"),
         ("/voice.js", "text/javascript", "/api/voice"),
+        ("/voiceprefs.js", "text/javascript", "lucas.voice"),
+        ("/commands.js", "text/javascript", "afterWake"),
+        ("/converse.js", "text/javascript", "speakReply"),
+        ("/wake.js", "text/javascript", "clapDetector"),
     ] {
         let response = router(config.clone())
             .oneshot(request("GET", path, Value::Null))
@@ -150,6 +154,10 @@ async fn every_route_is_guarded() {
         ("GET", "/favicon.svg"),
         ("GET", "/companion.js"),
         ("GET", "/voice.js"),
+        ("GET", "/voiceprefs.js"),
+        ("GET", "/commands.js"),
+        ("GET", "/converse.js"),
+        ("GET", "/wake.js"),
         ("GET", "/api/voice"),
         ("POST", "/api/voice/transcribe"),
         ("POST", "/api/voice/speak"),
@@ -1879,7 +1887,7 @@ async fn fake_voice() -> (std::path::PathBuf, Heard) {
     let log = heard.clone();
     let app = Router::new()
         .fallback(move |request: Request<Body>| async move {
-            let path = request.uri().path().to_string();
+            let path = request.uri().path_and_query().unwrap().to_string();
             let kind = request.headers()["content-type"]
                 .to_str()
                 .unwrap()
@@ -1900,7 +1908,7 @@ async fn fake_voice() -> (std::path::PathBuf, Heard) {
                     (StatusCode::LOCKED, Json(json!({ "error": "interne" }))).into_response()
                 }
                 (_, b"bizarre") => "pas du json".into_response(),
-                ("/transcribe", _) => {
+                (address, _) if address.starts_with("/transcribe?") => {
                     Json(json!({ "text": "bonjour", "autre": 1 })).into_response()
                 }
                 _ => ([("content-type", "text/html")], "RIFFson").into_response(),
@@ -1957,7 +1965,7 @@ async fn relays_the_recording_and_returns_its_text() {
     assert_eq!(body, json!({ "text": "bonjour" }));
     let heard = heard.lock().unwrap();
     assert_eq!(heard.len(), 1);
-    assert_eq!(heard[0].0, "/transcribe");
+    assert_eq!(heard[0].0, "/transcribe?language=fr");
     assert_eq!(heard[0].1, "application/octet-stream");
     assert!(heard[0].2 == audio);
 }
@@ -2001,7 +2009,7 @@ async fn speaks_a_text_as_audio() {
     assert_eq!(heard[0].0, "/speak");
     assert_eq!(heard[0].1, "application/json");
     let sent: Value = serde_json::from_slice(&heard[0].2).unwrap();
-    assert_eq!(sent, json!({ "text": "Salut" }));
+    assert_eq!(sent, json!({ "text": "Salut", "voice": "claire" }));
 }
 
 #[tokio::test]
@@ -2038,4 +2046,38 @@ async fn says_whether_the_voice_is_installed() {
     assert_eq!(run(&app, voice_post(TRANSCRIBE, "a")).await.0, 503);
     let body = json!({ "text": "a" }).to_string();
     assert_eq!(run(&app, voice_post(SPEAK, body)).await.0, 503);
+}
+
+#[tokio::test]
+async fn passes_the_chosen_language_and_voice_only_if_known() {
+    let (socket, heard) = fake_voice().await;
+    let app = app_with_voice(Some(socket));
+    let english = format!("{TRANSCRIBE}?language=en");
+    assert_eq!(run(&app, voice_post(&english, "a")).await.0, 200);
+    let body = json!({ "text": "a", "voice": "alba" }).to_string();
+    assert_eq!(run(&app, voice_post(SPEAK, body)).await.0, 200);
+    {
+        let heard = heard.lock().unwrap();
+        assert_eq!(heard[0].0, "/transcribe?language=en");
+        let sent: Value = serde_json::from_slice(&heard[1].2).unwrap();
+        assert_eq!(sent["voice"], "alba");
+    }
+    for language in ["de", "fr%26x%3D1", ""] {
+        let path = format!("{TRANSCRIBE}?language={language}");
+        assert_eq!(run(&app, voice_post(&path, "a")).await.0, 400, "{language}");
+    }
+    for voice in ["../siwis", "upmc", ""] {
+        let body = json!({ "text": "a", "voice": voice }).to_string();
+        assert_eq!(run(&app, voice_post(SPEAK, body)).await.0, 400, "{voice}");
+    }
+    assert_eq!(heard.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn tells_the_voice_when_the_call_is_awaited() {
+    let (socket, heard) = fake_voice().await;
+    let app = app_with_voice(Some(socket));
+    let path = format!("{TRANSCRIBE}?language=fr&call=true");
+    assert_eq!(run(&app, voice_post(&path, "a")).await.0, 200);
+    assert_eq!(heard.lock().unwrap()[0].0, "/transcribe?language=fr&call=1");
 }

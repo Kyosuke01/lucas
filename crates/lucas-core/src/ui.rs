@@ -53,6 +53,22 @@ pub fn routes() -> Router<App> {
             asset("text/javascript", include_str!("../ui/voice.js")),
         )
         .route(
+            "/voiceprefs.js",
+            asset("text/javascript", include_str!("../ui/voiceprefs.js")),
+        )
+        .route(
+            "/commands.js",
+            asset("text/javascript", include_str!("../ui/commands.js")),
+        )
+        .route(
+            "/converse.js",
+            asset("text/javascript", include_str!("../ui/converse.js")),
+        )
+        .route(
+            "/wake.js",
+            asset("text/javascript", include_str!("../ui/wake.js")),
+        )
+        .route(
             "/favicon.svg",
             asset("image/svg+xml", include_str!("../ui/favicon.svg")),
         )

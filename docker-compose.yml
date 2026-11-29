@@ -85,12 +85,15 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
-    pids_limit: 128
+    # Fils d'exécution compris : chaque voix chargée en ouvre une douzaine. Au plafond,
+    # le service reste bloqué.
+    pids_limit: 512
     mem_limit: 2g
     volumes:
       - lucas_voice:/voice
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket; s = socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect('/voice/voice.sock')"]
+      # Une vraie demande : une prise ouverte ne dit pas que le service répond.
+      test: ["CMD", "python", "-c", "import socket; s = socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect('/voice/voice.sock'); s.sendall(b'GET /health HTTP/1.0\\r\\n\\r\\n'); assert b' 200 ' in s.recv(64)"]
       interval: 10s
       timeout: 5s
       retries: 10

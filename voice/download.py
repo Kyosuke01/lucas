@@ -4,7 +4,7 @@ import shutil
 import sys
 
 from faster_whisper import download_model
-from huggingface_hub import hf_hub_download
+from huggingface_hub import hf_hub_download, snapshot_download
 
 # Révisions fixées : un dépôt modifié ne change pas l'image sans qu'on le décide.
 WHISPER_REVISIONS = {
@@ -15,15 +15,31 @@ WHISPER_REVISIONS = {
 }
 VOICES = "rhasspy/piper-voices"
 VOICES_REVISION = "7d1912925c997866f80a3948d2122926c87a6058"
-VOICE = "fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx"
+SUPERTONIC = "Supertone/supertonic-3"
+SUPERTONIC_REVISION = "724fb5abbf5502583fb520898d45929e62f02c0b"
+# Le modèle, sa licence et les seules voix proposées.
+SUPERTONIC_FILES = ["onnx/*", "config.json", "LICENSE", "voice_styles/F1.json"]
+
+# Fichiers des voix ; leurs noms doivent suivre VOICES dans server.py.
+VOICE_FILES = {
+    "siwis": "fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx",
+    "upmc": "fr/fr_FR/upmc/medium/fr_FR-upmc-medium.onnx",
+    "alba": "en/en_GB/alba/medium/en_GB-alba-medium.onnx",
+}
 
 
 def main(size):
     download_model(size, output_dir="/models/whisper", revision=WHISPER_REVISIONS[size])
-    for suffix, target in [("", "/models/voice.onnx"), (".json", "/models/voice.onnx.json")]:
-        path = hf_hub_download(VOICES, VOICE + suffix, revision=VOICES_REVISION)
-        shutil.copyfile(path, target)
-
+    snapshot_download(
+        SUPERTONIC,
+        revision=SUPERTONIC_REVISION,
+        local_dir="/models/supertonic",
+        allow_patterns=SUPERTONIC_FILES,
+    )
+    for name, source in VOICE_FILES.items():
+        for suffix in ["", ".json"]:
+            path = hf_hub_download(VOICES, source + suffix, revision=VOICES_REVISION)
+            shutil.copyfile(path, f"/models/{name}.onnx{suffix}")
 
 if __name__ == "__main__":
     main(sys.argv[1])

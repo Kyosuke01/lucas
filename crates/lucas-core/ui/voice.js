@@ -21,9 +21,12 @@ const voice = (() => {
   let timer = null;
   // La page de discussion a été quittée avant que le micro ne réponde.
   let cancelled = false;
-  // Lecture en cours : { text, controller, source }.
+  // Lecture en cours : { content, controller }.
   let playing = null;
   let audio = null;
+  // Volume du son en cours, et baisse demandée quand quelqu'un parle par-dessus.
+  let live = null;
+  let ducked = false;
 
   // ── Texte à lire ──────────────────────────────────────────────────────────
 
@@ -49,7 +52,8 @@ const voice = (() => {
     return !trimmed || /[.!?:;…]$/.test(trimmed) ? trimmed : `${trimmed}.`;
   };
   const sentences = (nodes) => nodes.map((node) => sentence(words(node))).filter(Boolean).join('\n');
-  const speakable = (content) => sentences(markdown.parse(content));
+  // Les émojis ne se lisent pas.
+  const speakable = (content) => sentences(markdown.parse(content.replace(/\p{Extended_Pictographic}\uFE0F?/gu, '')));
 
   // Découpe aux fins de phrase, sinon aux espaces.
   function chunks(text, size = CHUNK) {
@@ -69,12 +73,16 @@ const voice = (() => {
 
   // ── Demandes ──────────────────────────────────────────────────────────────
 
-  async function transcribe(blob) {
+  // `call` : on attend « Dis Lucas ».
+  async function transcribe(blob, signal, call = false) {
     // `api` n'envoie que du JSON.
-    const response = await fetch('/api/voice/transcribe', {
+    const { language } = voicePrefs.get();
+    const hint = call ? '&call=true' : '';
+    const response = await fetch(`/api/voice/transcribe?language=${language}${hint}`, {
       method: 'POST',
       headers: { ...vault.headers(), 'Content-Type': 'application/octet-stream' },
       body: blob,
+      signal,
     });
     if (!response.ok) {
       if (response.status === 423) vault.expired();
@@ -99,6 +107,8 @@ const voice = (() => {
 
   function move(next, message = '') {
     state = next;
+    // La dictée et l'écoute d'activation ne partagent pas le micro.
+    wake.refresh();
     paintMic();
     setActivity(message);
   }
@@ -172,9 +182,7 @@ const voice = (() => {
     notice('');
     move('starting');
     cancelled = false;
-    // Ouvert pendant le clic : sinon Safari ne mesure rien.
-    audio ??= new AudioContext();
-    void audio.resume();
+    unlock();
     let stream = null;
     let unmeter = null;
     const release = () => {
@@ -182,7 +190,7 @@ const voice = (() => {
       stream?.getTracks().forEach((track) => track.stop());
     };
     try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia(voicePrefs.constraints());
       // La discussion a été quittée pendant la demande d'autorisation.
       if (cancelled) {
         release();
@@ -220,13 +228,20 @@ const voice = (() => {
 
   // ── Lecture ───────────────────────────────────────────────────────────────
 
+  // Le son s'ouvre pendant un clic : sinon Safari refuse de jouer ou de mesurer.
+  function unlock() {
+    audio ??= new AudioContext();
+    void audio.resume();
+    return audio;
+  }
+
   // Coupe le son sans redessiner.
   function silence() {
     if (!playing) return;
-    const { controller, source } = playing;
+    const { controller } = playing;
     playing = null;
     controller.abort();
-    source?.stop();
+    wake.refresh();
   }
 
   function stop() {
@@ -249,18 +264,81 @@ const voice = (() => {
     stop();
   }
 
-  // Joue un morceau jusqu'au bout.
-  async function play(data, run) {
+  // Coupé le temps d'écouter : son écho disparaît de ce qui est enregistré.
+  const loudness = () => (ducked ? 0 : voicePrefs.get().volume);
+
+  function duck(on) {
+    ducked = on;
+    if (live) live.gain.value = loudness();
+  }
+
+  // Joue un morceau jusqu'au bout, ou jusqu'à l'abandon. `onLevel` reçoit le volume
+  // prononcé, de 0 à 1.
+  async function sound(data, signal, onLevel) {
     const buffer = await audio.decodeAudioData(data);
-    if (playing !== run) return;
+    if (signal.aborted) return;
     await new Promise((resolve) => {
       const source = audio.createBufferSource();
       source.buffer = buffer;
-      source.connect(audio.destination);
-      source.onended = resolve;
-      run.source = source;
+      const gain = audio.createGain();
+      gain.gain.value = loudness();
+      live = gain;
+      source.connect(gain);
+      gain.connect(audio.destination);
+      let frame = null;
+      if (onLevel) {
+        // Mesuré avant le réglage du volume : le logo bouge même en sourdine.
+        const analyser = audio.createAnalyser();
+        analyser.fftSize = 1024;
+        source.connect(analyser);
+        const samples = new Float32Array(analyser.fftSize);
+        const measure = () => {
+          analyser.getFloatTimeDomainData(samples);
+          const volume = Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
+          onLevel(Math.min(1, volume * 5));
+          frame = requestAnimationFrame(measure);
+        };
+        measure();
+      }
+      const halt = () => source.stop();
+      signal.addEventListener('abort', halt, { once: true });
+      source.onended = () => {
+        signal.removeEventListener('abort', halt);
+        cancelAnimationFrame(frame);
+        onLevel?.(0);
+        resolve();
+      };
       source.start();
     });
+  }
+
+  // Lit un texte morceau par morceau, jusqu'au bout ou jusqu'à l'abandon.
+  async function say(text, signal, onLevel) {
+    // Un morceau sans lettre ni chiffre (émoji seul) ne donne aucun son.
+    const parts = chunks(text).filter((part) => /[\p{L}\p{N}]/u.test(part));
+    if (!parts.length || signal.aborted) return;
+    const fetched = async (part) => {
+      const body = { text: part, voice: voicePrefs.get().voice };
+      const response = await api('/api/voice/speak', 'POST', body, signal);
+      return response.arrayBuffer();
+    };
+    try {
+      let next = fetched(parts[0]);
+      for (let i = 0; i < parts.length; i += 1) {
+        const data = await next;
+        if (signal.aborted) return;
+        // Le morceau suivant se prépare pendant que celui-ci est lu.
+        if (i + 1 < parts.length) {
+          next = fetched(parts[i + 1]);
+          // L'échec est traité au tour suivant.
+          next.catch(() => {});
+        }
+        await sound(data, signal, onLevel);
+        if (signal.aborted) return;
+      }
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
   }
 
   async function listen(content) {
@@ -271,40 +349,24 @@ const voice = (() => {
     }
     stop();
     notice('');
-    // Un morceau sans lettre ni chiffre (émoji seul) ne donne aucun son.
-    const parts = chunks(speakable(content)).filter((part) => /[\p{L}\p{N}]/u.test(part));
-    if (!parts.length) return;
-    // Ouvert pendant le clic : sinon Safari refuse de jouer après l'attente.
-    audio ??= new AudioContext();
-    void audio.resume();
-    const run = { content, controller: new AbortController(), source: null };
+    const text = speakable(content);
+    if (!/[\p{L}\p{N}]/u.test(text)) return;
+    unlock();
+    const run = { content, controller: new AbortController() };
     playing = run;
+    wake.refresh();
     renderMessages();
-    const fetched = async (text) => {
-      const response = await api('/api/voice/speak', 'POST', { text }, run.controller.signal);
-      return response.arrayBuffer();
-    };
     try {
-      let next = fetched(parts[0]);
-      for (let i = 0; i < parts.length; i += 1) {
-        const data = await next;
-        if (playing !== run) return;
-        // Le morceau suivant se prépare pendant que celui-ci est lu.
-        if (i + 1 < parts.length) {
-          next = fetched(parts[i + 1]);
-          // L'échec est traité au tour suivant.
-          next.catch(() => {});
-        }
-        await play(data, run);
-        if (playing !== run) return;
-      }
+      await say(text, run.controller.signal);
     } catch (error) {
       if (playing !== run) return;
       // Le morceau préparé d'avance ne servira plus.
       run.controller.abort();
       notice(readable(error));
     }
+    if (playing !== run) return;
     playing = null;
+    wake.refresh();
     renderMessages();
   }
 
@@ -330,8 +392,11 @@ const voice = (() => {
     $('mic').hidden = !(available && navigator.mediaDevices?.getUserMedia && globalThis.MediaRecorder);
     $('mic').onclick = toggle;
     paintMic();
+    converse.start(available);
     if (available) renderMessages();
   }
 
-  return { speakable, chunks, button, listen, stop, sync, leave, start };
+  const busy = () => state !== 'idle' || playing !== null;
+
+  return { busy, speakable, chunks, button, listen, say, duck, unlock, transcribe, stop, sync, leave, start };
 })();
