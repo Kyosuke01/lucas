@@ -178,8 +178,8 @@ def server(engine, path):
         os.unlink(path)
     handler = type("Bound", (Handler,), {"engine": engine})
     bound = Server(path, handler)
-    # lucas-core tourne sous un autre compte ; seuls ces deux conteneurs voient le dossier.
-    os.chmod(path, 0o666)
+    # lucas-core tourne sous un autre compte : il y accède par le groupe partagé.
+    os.chmod(path, 0o660)
     return bound
 
 

@@ -9,9 +9,8 @@ FROM debian:trixie-slim AS runtime
 RUN useradd --system --no-create-home lucas
 COPY --from=build /src/target/release/lucas-core /usr/local/bin/lucas-core
 # Les volumes montés ici héritent de ce propriétaire.
-RUN mkdir /data /uploads && chown lucas /data /uploads
-# Prise du service vocal : le dossier appartient à son compte (voice/Dockerfile).
-RUN mkdir /voice && chown 10002 /voice
+# /voice : prise du service vocal, le dossier appartient à son compte (voice/Dockerfile).
+RUN mkdir /data /uploads /voice && chown lucas /data /uploads && chown 10002:10002 /voice
 ENV LUCAS_UPLOADS_DIR=/uploads
 USER lucas
 

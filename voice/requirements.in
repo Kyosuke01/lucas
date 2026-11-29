@@ -1,0 +1,9 @@
+# Dépendances directes. requirements.txt en est le verrou (toutes les versions et leurs
+# empreintes), à régénérer après un changement ici :
+#   uv pip compile requirements.in --generate-hashes --universal --python-version 3.13 -o requirements.txt
+faster-whisper==1.2.1
+# Moteur de synthèse, sous licence GPL-3.0 : programme séparé, appelé par HTTP.
+piper-tts==1.8.0
+ctranslate2==4.9.1
+onnxruntime==1.32.0
+av==19.0.2
