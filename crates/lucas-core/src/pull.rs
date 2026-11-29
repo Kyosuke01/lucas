@@ -317,6 +317,107 @@ async fn clean(
     removed
 }
 
+type Lines = mpsc::UnboundedSender<Result<Bytes, reqwest::Error>>;
+type Ready = oneshot::Sender<Result<(), Failure>>;
+
+/// Ce qu'il faut pour demander un téléchargement à Ollama et en relayer les lignes.
+struct Relay {
+    http: reqwest::Client,
+    url: String,
+    target: Target,
+    /// Dossier des modèles, pour réparer un fichier partiel incomplet.
+    models: Option<PathBuf>,
+    digests: Digests,
+    progress: Progress,
+    lines: Lines,
+}
+
+impl Relay {
+    /// Relaie le téléchargement jusqu'au bout. `ready` dit si Ollama l'accepte.
+    async fn run(self, ready: Ready) {
+        let mut ready = Some(ready);
+        // Blobs déjà réparés : un seul nouvel essai pour chacun.
+        let mut repaired = HashSet::new();
+        loop {
+            let response = match send(self.http.post(&self.url).json(&self.target)).await {
+                Ok(response) => response,
+                Err(failure) => return self.refuse(ready.take(), failure),
+            };
+            if let Some(ready) = ready.take() {
+                let _ = ready.send(Ok(()));
+            }
+            if !self.forward(response, &mut repaired).await {
+                return;
+            }
+        }
+    }
+
+    fn refuse(&self, ready: Option<Ready>, failure: Failure) {
+        match ready {
+            Some(ready) => {
+                let _ = ready.send(Err(failure));
+            }
+            // La page lit déjà : l'échec arrive dans son flux.
+            None => {
+                let line = format!("{}\n", json!({ "error": failure.1 }));
+                let _ = self.lines.send(Ok(line.into()));
+            }
+        }
+    }
+
+    /// Relaie une réponse d'Ollama. Vrai : un fichier a été réparé, la demande est à refaire.
+    async fn forward(&self, response: reqwest::Response, repaired: &mut HashSet<String>) -> bool {
+        let mut chunks = response.bytes_stream();
+        let mut pending = Vec::new();
+        while let Some(chunk) = chunks.next().await {
+            let bytes = match chunk {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    let _ = self.lines.send(Err(error));
+                    continue;
+                }
+            };
+            pending.extend_from_slice(&bytes);
+            // Les lignes entières de ce morceau partent d'un bloc.
+            let mut whole = Vec::new();
+            while let Some(end) = pending.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = pending.drain(..=end).collect();
+                let value: Value = serde_json::from_slice(&line).unwrap_or_default();
+                // La page ne voit pas l'erreur : le téléchargement reprend.
+                if self.mend(&value, repaired).await {
+                    return true;
+                }
+                record(value, &self.digests, &self.progress);
+                whole.extend(line);
+            }
+            // Une page fermée n'arrête rien : le téléchargement va jusqu'au bout.
+            if !whole.is_empty() {
+                let _ = self.lines.send(Ok(whole.into()));
+            }
+        }
+        // Dernière ligne sans retour à la ligne.
+        if !pending.is_empty() {
+            let _ = self.lines.send(Ok(pending.into()));
+        }
+        false
+    }
+
+    /// Répare le fichier que cette ligne dit incomplet. Vrai si la réparation a eu lieu.
+    async fn mend(&self, line: &Value, repaired: &mut HashSet<String>) -> bool {
+        let (Some(blob), Some(folder)) = (broken_blob(line), self.models.clone()) else {
+            return false;
+        };
+        if !repaired.insert(blob.clone()) {
+            return false;
+        }
+        let done = off_thread(move || repair(&folder, &blob)).await;
+        if let Err(error) = &done {
+            eprintln!("Partiels non réparés : {error}");
+        }
+        done.is_ok()
+    }
+}
+
 pub async fn start(
     State(app): State<App>,
     Json(target): Json<Target>,
@@ -337,80 +438,21 @@ pub async fn start(
 
     let (ready, started) = oneshot::channel::<Result<(), Failure>>();
     let (lines, received) = mpsc::unbounded_channel::<Result<Bytes, reqwest::Error>>();
-    let http = app.http.clone();
-    let url = format!("{}/api/pull", app.config.ollama_url);
-    let models = app.config.ollama_models.clone();
+    let relay = Relay {
+        http: app.http.clone(),
+        url: format!("{}/api/pull", app.config.ollama_url),
+        target,
+        models: app.config.ollama_models.clone(),
+        digests: digests.clone(),
+        progress,
+        lines,
+    };
     // Une tâche à part : elle continue même si la page s'en va.
     tokio::spawn(async move {
-        let work_digests = digests.clone();
-        let work = async move {
-            let mut ready = Some(ready);
-            // Blobs déjà réparés : un seul nouvel essai pour chacun.
-            let mut repaired = HashSet::new();
-            'attempt: loop {
-                let mut chunks = match send(http.post(&url).json(&target)).await {
-                    Ok(response) => response.bytes_stream(),
-                    Err(Failure(status, message)) => {
-                        match ready.take() {
-                            Some(ready) => {
-                                let _ = ready.send(Err(Failure(status, message)));
-                            }
-                            // La page lit déjà : l'échec arrive dans son flux.
-                            None => {
-                                let line = format!("{}\n", json!({ "error": message }));
-                                let _ = lines.send(Ok(line.into()));
-                            }
-                        }
-                        return;
-                    }
-                };
-                if let Some(ready) = ready.take() {
-                    let _ = ready.send(Ok(()));
-                }
-                let mut pending = Vec::new();
-                while let Some(chunk) = chunks.next().await {
-                    let bytes = match chunk {
-                        Ok(bytes) => bytes,
-                        Err(error) => {
-                            let _ = lines.send(Err(error));
-                            continue;
-                        }
-                    };
-                    pending.extend_from_slice(&bytes);
-                    // Les lignes entières de ce morceau partent d'un bloc.
-                    let mut whole = Vec::new();
-                    while let Some(end) = pending.iter().position(|&b| b == b'\n') {
-                        let line: Vec<u8> = pending.drain(..=end).collect();
-                        let value: Value = serde_json::from_slice(&line).unwrap_or_default();
-                        if let Some(blob) = broken_blob(&value)
-                            && let Some(folder) = models.clone()
-                            && repaired.insert(blob.clone())
-                        {
-                            match off_thread(move || repair(&folder, &blob)).await {
-                                // La page ne voit pas l'erreur : le téléchargement reprend.
-                                Ok(()) => continue 'attempt,
-                                Err(error) => eprintln!("Partiels non réparés : {error}"),
-                            }
-                        }
-                        record(value, &work_digests, &progress);
-                        whole.extend(line);
-                    }
-                    // Une page fermée n'arrête rien : le téléchargement va jusqu'au bout.
-                    if !whole.is_empty() {
-                        let _ = lines.send(Ok(whole.into()));
-                    }
-                }
-                // Dernière ligne sans retour à la ligne.
-                if !pending.is_empty() {
-                    let _ = lines.send(Ok(pending.into()));
-                }
-                return;
-            }
-        };
-        // Abandonner `work` coupe la liaison : Ollama cesse alors de télécharger.
+        // Abandonner le relais coupe la liaison : Ollama cesse alors de télécharger.
         let ending = tokio::select! {
             Ok(ending) = &mut halted => Some(ending),
-            () = work => None,
+            () = relay.run(ready) => None,
         };
         match ending {
             Some(Ending::Stop(tx)) => {
