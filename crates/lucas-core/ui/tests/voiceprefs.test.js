@@ -21,7 +21,7 @@ function prefs(saved) {
 }
 
 test('les réglages absents ou abîmés retombent sur des valeurs utilisables', () => {
-  const defaults = { language: 'fr', voice: 'claire', volume: 1, mic: '', wake: false, hesitate: true, clap: false, call: false, off: [] };
+  const defaults = { language: 'fr', voice: 'claire', volume: 1, mic: '', wake: false, clap: false, call: false, off: [] };
   assert.deepEqual(prefs().run('voicePrefs.get()'), defaults);
   const broken = { language: 'de', voice: 'x', volume: 7, mic: 3, wake: 'oui', off: 'tout' };
   assert.deepEqual(prefs(broken).run('voicePrefs.get()'), defaults);

@@ -722,17 +722,14 @@ test('une réponse en cours de lecture n\'est pas entrecoupée d\'hésitations',
   await done;
 });
 
-test('les hésitations suivent le réglage', async () => {
-  for (const hesitate of [true, false]) {
-    const { context, seen, open, phrase, elapse } = page({ prefs: { hesitate }, heard: ['Raconte'] });
-    const push = context.send;
-    context.send = (...args) => { push(...args); context.current.messages.at(-1).job = 'j'; };
-    context.send = (...args) => { push(...args); Object.assign(context.current.messages.at(-1), { job: 'j', content: '' }); };
-    await open();
-    await phrase();
-    for (let i = 0; i < 10; i += 1) await elapse();
-    assert.equal(seen.said.length > 0, hesitate, String(hesitate));
-  }
+test('les hésitations sont toujours actives, sans réglage', async () => {
+  const { context, seen, open, phrase, elapse } = page({ heard: ['Raconte'] });
+  const push = context.send;
+  context.send = (...args) => { push(...args); Object.assign(context.current.messages.at(-1), { job: 'j', content: '' }); };
+  await open();
+  await phrase();
+  for (let i = 0; i < 10; i += 1) await elapse();
+  assert.ok(seen.said.length > 0);
 });
 
 test('les façons de lui demander de s\'éteindre sont reconnues, et elles seules', () => {
