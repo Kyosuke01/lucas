@@ -55,13 +55,45 @@ services:
       OLLAMA_BASE_URL: http://ollama:11434
       OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-llama3.2:3b}
       LUCAS_OLLAMA_MODELS: /ollama/models
+      LUCAS_VOICE_SOCKET: /voice/voice.sock
     group_add: ["10001"]
     volumes:
       - lucas_data:/data
       - lucas_uploads:/uploads
       - ollama_data:/ollama
+      - lucas_voice:/voice:ro
     ports:
       - "127.0.0.1:${LUCAS_PORT:-8080}:8000"
+
+  # Transcrit la voix et lit les réponses. Modèles inclus dans l'image : aucun
+  # réseau, rien d'enregistré. LUCAS le joint par une prise Unix ; lui ne peut
+  # donc pas appeler l'API de LUCAS.
+  lucas-voice:
+    build:
+      context: ./voice
+      args:
+        # tiny, base, small, medium : plus gros = plus juste et plus lent.
+        WHISPER_MODEL: ${WHISPER_MODEL:-small}
+    container_name: lucas-voice
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 2g
+    volumes:
+      - lucas_voice:/voice
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s = socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect('/voice/voice.sock')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
 
   # Examine les fichiers joints, à l'écart : sans réseau, sans les données de
   # LUCAS, en lecture seule hormis le dossier d'échange.
@@ -90,3 +122,4 @@ volumes:
   ollama_data:
   lucas_data:
   lucas_uploads:
+  lucas_voice:

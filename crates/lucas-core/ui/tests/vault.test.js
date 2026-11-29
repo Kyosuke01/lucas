@@ -544,12 +544,13 @@ test('la page attend le mot de passe avant de lire et d\'afficher', async () => 
       load: (key) => { done.push(`load ${key}`); return []; },
       checkInstance: async () => done.push('instance'),
       render: note('render'), resume() {}, refreshModels() {}, refreshSystem() {}, loadSettings() {},
+      voice: { start: note('voice') },
     });
     Object.assign(view.context.vault, { bind: note('bind'), start: async () => { done.push('start'); return open; } });
     vm.runInContext(`var conversations, groups;\n${part('window.addEventListener(\'DOMContentLoaded\'')}`, view.context);
     await listeners.DOMContentLoaded();
     const before = ['load t', 'bind', 'instance', 'start'];
-    assert.deepEqual(done, open ? [...before, `load ${CHATS}`, `load ${GROUPS}`, 'render'] : before);
+    assert.deepEqual(done, open ? [...before, `load ${CHATS}`, `load ${GROUPS}`, 'render', 'voice'] : before);
   }
 });
 

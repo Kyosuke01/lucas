@@ -54,7 +54,7 @@ ul.steps li { display: list-item; padding: 2px 0; border: 0; color: var(--fg); }
 <body>
 <main>
   <h1>Avancement de LUCAS</h1>
-  <p class="lead">État au 28 novembre 2026, d'après le plan de projet.</p>
+  <p class="lead">État au 29 novembre 2026, d'après le plan de projet.</p>
 
   <p class="phase">Phase 1 · Base locale minimale</p>
   <div class="card">
@@ -76,10 +76,26 @@ ul.steps li { display: list-item; padding: 2px 0; border: 0; color: var(--fg); }
     </ul>
   </div>
 
+  <p class="phase" style="margin-top: 32px">Phase 2 · Ajout de la voix</p>
+  <div class="card">
+    <ul>
+      <li><span class="tag done">Fait</span><span>Service local de transcription (Whisper)<small>Modèle <code>small</code>, en français, inclus dans l'image ; <code>WHISPER_MODEL</code> permet d'en changer</small></span></li>
+      <li><span class="tag done">Fait</span><span>Service local de synthèse vocale (Piper)<small>Voix <code>fr_FR-siwis-medium</code></small></span></li>
+      <li><span class="tag done">Fait</span><span>Service vocal isolé<small>Conteneur <code>lucas-voice</code> sans réseau, en lecture seule, joint par une prise Unix ; rien n'est enregistré</small></span></li>
+      <li><span class="tag done">Fait</span><span>Dictée depuis le navigateur<small>Texte ajouté à la saisie, jamais envoyé seul ; 2 minutes au plus</small></span></li>
+      <li><span class="tag done">Fait</span><span>Indicateur du micro<small>Jaune quand il est ouvert, animé seulement quand une voix arrive</small></span></li>
+      <li><span class="tag done">Fait</span><span>Lecture des réponses<small>Bouton « Écouter » ; les blocs de code ne sont pas lus</small></span></li>
+      <li><span class="tag done">Fait</span><span>Tests et intégration<small>Tests Rust, interface et Python dans la CI, aller-retour synthèse → transcription avec les vrais modèles</small></span></li>
+      <li><span class="tag todo">À faire</span><span>Conversation mains libres<small>Micro → transcription → modèle → voix sans clic. Aujourd'hui la page enchaîne les étapes à la demande, sans orchestrateur Python</small></span></li>
+      <li><span class="tag todo">À faire</span><span>Mot-clé d'activation<small>Si nécessaire</small></span></li>
+      <li><span class="tag todo">À faire</span><span>Commandes locales autorisées<small>Déclenchées par la voix</small></span></li>
+      <li><span class="tag todo">À faire</span><span>Réglages de la voix<small>Langue, micro, voix, volume</small></span></li>
+    </ul>
+  </div>
+
   <p class="phase" style="margin-top: 32px">Phases suivantes</p>
   <div class="card">
     <ul>
-      <li><span class="tag todo">À faire</span><span><strong>Phase 2 · Ajout de la voix</strong><small>Transformer le chat local en assistant vocal.</small><ul class="steps"><li>Service local de transcription (Whisper)</li><li>Service local de synthèse vocale (Piper)</li><li>Orchestrateur Python : micro → transcription → modèle → voix</li><li>Mot-clé d'activation, si nécessaire</li><li>Commandes locales autorisées, déclenchées par la voix</li></ul><small>Résultat attendu : Un premier assistant vocal local qui répond et agit sans cloud.</small></span></li>
       <li><span class="tag todo">À faire</span><span><strong>Phase 3 · Exécution d'actions locales</strong><small>Faire de LUCAS un assistant réellement exécutable sur la machine.</small><ul class="steps"><li>Registre des actions locales autorisées</li><li>Couche de permissions, confirmations et journal</li><li>Ordres en langage naturel traduits en actions concrètes</li><li>Profils d'usage : gaming, travail, stream, multimédia, maison</li><li>Routines complètes : lancer une scène de stream, ouvrir plusieurs applications, régler un environnement de travail, fermer ou démarrer des outils, exécuter des scripts préautorisés</li></ul><small>Résultat attendu : Des routines exécutées sur demande, dans le cadre des permissions.</small></span></li>
       <li><span class="tag todo">À faire</span><span><strong>Phase 4 · Services locaux</strong><small>Rendre le projet maintenable et évolutif, et interagir avec des appareils si l'utilisateur le souhaite.</small><ul class="steps"><li>Services séparés dans une architecture Compose propre</li><li>Couche d'API ou d'agents locaux pour lire et ajuster les paramètres des services</li><li>Interfaces réseau internes stables, pour éviter les refontes</li><li>Autorisations détaillées par appareil et par service</li><li>Authentification locale</li><li>Appareils connectés et domotique, sur autorisation</li></ul><small>Résultat attendu : Une architecture qui peut piloter des appareils, si c'est autorisé.</small></span></li>
     </ul>

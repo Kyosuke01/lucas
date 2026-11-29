@@ -32,6 +32,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --workspace --locked
       - run: node --test crates/lucas-core/ui/tests/*.test.js
+      - run: python3 -m unittest discover -s voice/tests
 
   docker:
     name: Docker build
@@ -39,7 +40,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker compose config --quiet
-      - run: docker compose build lucas-core lucas-sandbox
+      - run: docker compose build lucas-core lucas-sandbox lucas-voice
+      # Aller-retour avec les vrais modèles : synthèse puis transcription.
+      - run: docker compose run --rm --no-deps lucas-voice python smoke.py
 
   secrets:
     name: Secrets scan

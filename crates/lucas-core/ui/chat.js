@@ -648,7 +648,7 @@ function messageNode(message, index) {
   if (interrupted) node.append(element('p', 'cut', 'Réponse coupée à votre demande.'));
   if (error) node.append(element('p', 'failed', error));
   if (!job && content) {
-    actions.append(copyButton(content));
+    actions.append(...[copyButton(content), voice.button(content)].filter(Boolean));
     node.append(actions);
   }
   return node;
@@ -728,6 +728,7 @@ function renderMessages() {
     editing = null;
     setActivity('');
   }
+  voice.sync(changed);
   if (!current) return renderWelcome(box);
   const follows = changed || box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   const position = box.scrollTop;
