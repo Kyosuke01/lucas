@@ -31,8 +31,6 @@ const voicePrefs = (() => {
       volume: volume >= 0 && volume <= 1 ? volume : 1,
       mic: typeof saved.mic === 'string' ? saved.mic : '',
       wake: saved.wake === true,
-      // « Hmm… » pendant qu'il réfléchit : permis tant qu'on ne le refuse pas.
-      hesitate: saved.hesitate !== false,
       // Ouvrir la conversation sans clic : micro ouvert en attente, refusé par défaut.
       clap: saved.clap === true,
       call: saved.call === true,
@@ -85,7 +83,6 @@ const voicePrefs = (() => {
     options($('voice-name'), VOICES.filter((v) => v[2] === prefs.language), prefs.voice);
     $('voice-volume').value = String(Math.round(prefs.volume * 100));
     $('voice-wake').checked = prefs.wake;
-    $('voice-hesitate').checked = prefs.hesitate;
     $('voice-clap').checked = prefs.clap;
     $('voice-call').checked = prefs.call;
     $('voice-commands').replaceChildren(...commands.list.map(({ id, say }) => {
@@ -119,7 +116,6 @@ const voicePrefs = (() => {
     $('voice-mic').onchange = () => set({ mic: $('voice-mic').value });
     $('voice-volume').oninput = () => set({ volume: Number($('voice-volume').value) / 100 });
     $('voice-wake').onchange = () => set({ wake: $('voice-wake').checked });
-    $('voice-hesitate').onchange = () => set({ hesitate: $('voice-hesitate').checked });
     for (const key of ['clap', 'call']) {
       $(`voice-${key}`).onchange = () => { set({ [key]: $(`voice-${key}`).checked }); wake.refresh(); };
     }

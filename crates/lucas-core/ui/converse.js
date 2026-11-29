@@ -308,7 +308,7 @@ const converse = (() => {
     const { key } = current.messages.at(-1).trace;
     render();
     show('thinking');
-    const fillers = voicePrefs.get().hesitate ? hesitations(texts) : [];
+    const fillers = hesitations(texts);
     await speakReply(() => byId(id)?.messages.find((m) => m.trace?.key === key), signal, fillers);
   }
 
