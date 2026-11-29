@@ -29,6 +29,8 @@
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></symbol>
     <symbol id="i-mark" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle class="core" cx="12" cy="12" r="3.5"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+    <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v5"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
@@ -68,7 +70,10 @@
         <div id="attachments" hidden></div>
         <textarea id="input" rows="1" placeholder="Écrire à LUCAS" aria-label="Message"></textarea>
         <div class="toolbar">
-          <button type="button" class="ghost" id="attach" aria-label="Joindre un fichier" title="Joindre un fichier"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg></button>
+          <div class="tools">
+            <button type="button" class="ghost" id="attach" aria-label="Joindre un fichier" title="Joindre un fichier"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg></button>
+            <button type="button" class="ghost" id="mic" aria-label="Dicter" aria-pressed="false" title="Dicter" hidden><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
+          </div>
           <input id="files" type="file" multiple hidden aria-label="Fichiers à joindre">
           <label class="select">
             <select id="model" aria-label="Modèle de la discussion"></select>
@@ -228,5 +233,6 @@
   <script src="/history.js"></script>
   <script src="/chat.js"></script>
   <script src="/attachments.js"></script>
+  <script src="/voice.js"></script>
 </body>
 </html>

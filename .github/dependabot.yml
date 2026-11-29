@@ -41,3 +41,35 @@ updates:
       - "docker"
     commit-message:
       prefix: "chore(docker)"
+
+  # Service vocal (python)
+  - package-ecosystem: "pip"
+    directory: "/voice"
+    target-branch: "preprod"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
+      - "python"
+    commit-message:
+      prefix: "chore(voix)"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  # Service vocal (docker)
+  - package-ecosystem: "docker"
+    directory: "/voice"
+    target-branch: "preprod"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
+      - "docker"
+    commit-message:
+      prefix: "chore(voix)"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]

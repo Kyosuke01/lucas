@@ -5,13 +5,18 @@ mod persona;
 use axum::{
     Json, Router,
     body::Body,
+    extract::DefaultBodyLimit,
     http::{Request, StatusCode},
+    response::IntoResponse,
     routing::{delete, get, post},
 };
 use futures_util::StreamExt;
 use lucas_core::{Config, router};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 use tower::ServiceExt;
 
 /// Appelle LUCAS comme le ferait sa page, et renvoie statut et corps.
@@ -22,6 +27,7 @@ async fn call(ollama_url: &str, request: Request<Body>) -> (StatusCode, String) 
         data: None,
         uploads: None,
         ollama_models: None,
+        voice_socket: None,
     };
     let response = router(config).oneshot(request).await.unwrap();
     let status = response.status();
@@ -75,6 +81,7 @@ async fn serves_the_interface() {
         data: None,
         uploads: None,
         ollama_models: None,
+        voice_socket: None,
     };
     for (path, kind, marker) in [
         ("/", "text/html", "<title>LUCAS</title>"),
@@ -89,6 +96,7 @@ async fn serves_the_interface() {
         ("/markdown.js", "text/javascript", "const markdown"),
         ("/favicon.svg", "image/svg+xml", "<svg"),
         ("/companion.js", "text/javascript", "companion"),
+        ("/voice.js", "text/javascript", "/api/voice"),
     ] {
         let response = router(config.clone())
             .oneshot(request("GET", path, Value::Null))
@@ -141,6 +149,10 @@ async fn every_route_is_guarded() {
         ("GET", "/app.css"),
         ("GET", "/favicon.svg"),
         ("GET", "/companion.js"),
+        ("GET", "/voice.js"),
+        ("GET", "/api/voice"),
+        ("POST", "/api/voice/transcribe"),
+        ("POST", "/api/voice/speak"),
         ("GET", "/api/health"),
         ("GET", "/api/ready"),
         ("GET", "/api/models"),
@@ -296,6 +308,7 @@ async fn forwards_chat_and_pull() {
             data: None,
             uploads: None,
             ollama_models: None,
+            voice_socket: None,
         };
         let response = router(config)
             .oneshot(request("POST", path, sent.clone()))
@@ -362,6 +375,7 @@ async fn limits_the_size_of_a_conversation() {
             data: None,
             uploads: None,
             ollama_models: None,
+            voice_socket: None,
         };
         let response = router(config)
             .oneshot(request("POST", "/api/chat", chat))
@@ -386,6 +400,7 @@ fn app_with(ollama_url: &str, data: Option<std::path::PathBuf>) -> Router {
         data,
         uploads: None,
         ollama_models: None,
+        voice_socket: None,
     })
 }
 
@@ -867,6 +882,7 @@ fn app_with_uploads(uploads: std::path::PathBuf) -> Router {
         data: None,
         uploads: Some(uploads),
         ollama_models: None,
+        voice_socket: None,
     })
 }
 
@@ -1182,6 +1198,7 @@ async fn stopping_a_download_removes_only_its_own_files() {
         data: None,
         uploads: None,
         ollama_models: Some(models.clone()),
+        voice_socket: None,
     });
     let mut body = started_pull(&app).await;
     let stop = || request("DELETE", "/api/models/pull", json!({ "model": "B:latest" }));
@@ -1241,6 +1258,7 @@ async fn pausing_keeps_files_until_stopped() {
         data: None,
         uploads: None,
         ollama_models: Some(models.clone()),
+        voice_socket: None,
     });
     let _body = started_pull(&app).await;
     let pause = request("POST", "/api/models/pause", json!({ "model": "b" }));
@@ -1334,6 +1352,7 @@ async fn removing_a_model_also_removes_its_stale_partials() {
         data: None,
         uploads: None,
         ollama_models: Some(models.clone()),
+        voice_socket: None,
     });
     let delete = request("DELETE", "/api/models", json!({ "model": "a:1b" }));
     assert_eq!(run(&app, delete).await.0, StatusCode::NO_CONTENT);
@@ -1385,6 +1404,7 @@ fn app_with_models(ollama_url: &str, models: &std::path::Path) -> Router {
         data: None,
         uploads: None,
         ollama_models: Some(models.to_path_buf()),
+        voice_socket: None,
     })
 }
 
@@ -1738,6 +1758,9 @@ async fn a_password_encrypts_the_data_and_closes_the_api() {
         ("POST", "/api/models/pull"),
         ("POST", "/api/files?name=a"),
         ("POST", "/api/models/import?name=a"),
+        ("GET", "/api/voice"),
+        ("POST", "/api/voice/transcribe"),
+        ("POST", "/api/voice/speak"),
         ("POST", "/api/vault/enable"),
         ("POST", "/api/vault/disable"),
     ] {
@@ -1844,4 +1867,175 @@ async fn what_is_saved_after_activation_stays_encrypted() {
     let (status, _) = with_session(&app, &session, "GET", "/api/settings", Value::Null).await;
     assert_eq!(status, StatusCode::LOCKED);
     let _ = std::fs::remove_dir_all(data);
+}
+
+// ── Voix ────────────────────────────────────────────────────────────────────
+
+/// Demandes reçues par le faux service vocal : chemin, type et corps.
+type Heard = Arc<Mutex<Vec<(String, String, Vec<u8>)>>>;
+
+async fn fake_voice() -> (std::path::PathBuf, Heard) {
+    let heard = Heard::default();
+    let log = heard.clone();
+    let app = Router::new()
+        .fallback(move |request: Request<Body>| async move {
+            let path = request.uri().path().to_string();
+            let kind = request.headers()["content-type"]
+                .to_str()
+                .unwrap()
+                .to_string();
+            let body = axum::body::to_bytes(request.into_body(), 32 << 20)
+                .await
+                .unwrap()
+                .to_vec();
+            log.lock().unwrap().push((path.clone(), kind, body.clone()));
+            match (path.as_str(), body.as_slice()) {
+                (_, b"refus") => (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "Enregistrement illisible." })),
+                )
+                    .into_response(),
+                // Un statut du service ne doit pas être pris pour celui de LUCAS.
+                (_, b"panne") => {
+                    (StatusCode::LOCKED, Json(json!({ "error": "interne" }))).into_response()
+                }
+                (_, b"bizarre") => "pas du json".into_response(),
+                ("/transcribe", _) => {
+                    Json(json!({ "text": "bonjour", "autre": 1 })).into_response()
+                }
+                _ => ([("content-type", "text/html")], "RIFFson").into_response(),
+            }
+        })
+        .layer(DefaultBodyLimit::disable());
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let next = NEXT.fetch_add(1, Ordering::Relaxed);
+    // Un chemin court : celui d'une prise est limité à une centaine d'octets.
+    let socket = std::env::temp_dir().join(format!("lv-{}-{next}", std::process::id()));
+    let _ = std::fs::remove_file(&socket);
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (socket, heard)
+}
+
+/// Prise où rien n'écoute.
+fn silence() -> std::path::PathBuf {
+    std::env::temp_dir().join("lv-absente")
+}
+
+fn app_with_voice(voice_socket: Option<std::path::PathBuf>) -> Router {
+    router(Config {
+        model: "a".into(),
+        ollama_url: NOWHERE.into(),
+        data: None,
+        uploads: None,
+        ollama_models: None,
+        voice_socket,
+    })
+}
+
+fn voice_post(path: &str, body: impl Into<Body>) -> Request<Body> {
+    Request::post(path)
+        .header("host", "localhost:8080")
+        .header("origin", "http://localhost:8080")
+        .header("content-type", "application/json")
+        .body(body.into())
+        .unwrap()
+}
+
+const TRANSCRIBE: &str = "/api/voice/transcribe";
+const SPEAK: &str = "/api/voice/speak";
+
+#[tokio::test]
+async fn relays_the_recording_and_returns_its_text() {
+    let (socket, heard) = fake_voice().await;
+    let app = app_with_voice(Some(socket));
+    // Au-delà de la limite par défaut du serveur (2 Mo).
+    let audio = vec![7u8; 3 << 20];
+    let (status, body) = run(&app, voice_post(TRANSCRIBE, audio.clone())).await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body, json!({ "text": "bonjour" }));
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard.len(), 1);
+    assert_eq!(heard[0].0, "/transcribe");
+    assert_eq!(heard[0].1, "application/octet-stream");
+    assert!(heard[0].2 == audio);
+}
+
+#[tokio::test]
+async fn bounds_the_recording_and_the_text() {
+    let (socket, heard) = fake_voice().await;
+    let app = app_with_voice(Some(socket));
+    let limit = 10 << 20;
+    let (status, _) = run(&app, voice_post(TRANSCRIBE, vec![0u8; limit + 1])).await;
+    assert_eq!(status, 413);
+    assert_eq!(run(&app, voice_post(TRANSCRIBE, "")).await.0, 400);
+    for text in [" \n ".to_string(), "é".repeat(5001)] {
+        let body = json!({ "text": text }).to_string();
+        assert_eq!(run(&app, voice_post(SPEAK, body)).await.0, 400);
+    }
+    assert!(heard.lock().unwrap().is_empty());
+    assert_eq!(
+        run(&app, voice_post(TRANSCRIBE, vec![0u8; limit])).await.0,
+        200
+    );
+    // Des caractères, pas des octets.
+    let body = json!({ "text": "é".repeat(5000) }).to_string();
+    assert_eq!(run(&app, voice_post(SPEAK, body)).await.0, 200);
+}
+
+#[tokio::test]
+async fn speaks_a_text_as_audio() {
+    let (socket, heard) = fake_voice().await;
+    let app = app_with_voice(Some(socket));
+    let body = json!({ "text": "  Salut  " }).to_string();
+    let response = app.oneshot(voice_post(SPEAK, body)).await.unwrap();
+    assert_eq!(response.status(), 200);
+    // Le type est imposé par LUCAS, quoi qu'annonce le service.
+    assert_eq!(response.headers()["content-type"], "audio/wav");
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert_eq!(&bytes[..], b"RIFFson");
+    let heard = heard.lock().unwrap();
+    assert_eq!(heard[0].0, "/speak");
+    assert_eq!(heard[0].1, "application/json");
+    let sent: Value = serde_json::from_slice(&heard[0].2).unwrap();
+    assert_eq!(sent, json!({ "text": "Salut" }));
+}
+
+#[tokio::test]
+async fn explains_voice_failures() {
+    let (socket, _) = fake_voice().await;
+    let app = app_with_voice(Some(socket));
+    for (body, status, message) in [
+        ("refus", 400, "Enregistrement illisible."),
+        ("panne", 502, "Le service vocal ne répond pas."),
+        ("bizarre", 502, "Le service vocal ne répond pas."),
+    ] {
+        let (got, answer) = run(&app, voice_post(TRANSCRIBE, body)).await;
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(
+            (got.as_u16(), answer["error"].as_str().unwrap()),
+            (status, message),
+            "{body}"
+        );
+    }
+    let stopped = app_with_voice(Some(silence()));
+    assert_eq!(run(&stopped, voice_post(TRANSCRIBE, "a")).await.0, 502);
+}
+
+#[tokio::test]
+async fn says_whether_the_voice_is_installed() {
+    for (socket, available) in [(Some(silence()), true), (None, false)] {
+        let app = app_with_voice(socket);
+        let (status, body) = run(&app, request("GET", "/api/voice", Value::Null)).await;
+        assert_eq!(status, 200);
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body, json!({ "available": available }));
+    }
+    let app = app_with_voice(None);
+    assert_eq!(run(&app, voice_post(TRANSCRIBE, "a")).await.0, 503);
+    let body = json!({ "text": "a" }).to_string();
+    assert_eq!(run(&app, voice_post(SPEAK, body)).await.0, 503);
 }

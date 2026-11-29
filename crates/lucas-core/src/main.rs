@@ -21,6 +21,9 @@ async fn main() -> std::io::Result<()> {
         data: std::env::var_os("LUCAS_DATA_DIR").map(Into::into),
         uploads,
         ollama_models: std::env::var_os("LUCAS_OLLAMA_MODELS").map(Into::into),
+        voice_socket: std::env::var_os("LUCAS_VOICE_SOCKET")
+            .filter(|path| !path.is_empty())
+            .map(Into::into),
     };
     let addr = env_or("LUCAS_CORE_ADDR", "127.0.0.1:8000");
 
