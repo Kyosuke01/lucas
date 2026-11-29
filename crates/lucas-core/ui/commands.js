@@ -78,7 +78,7 @@ const commands = (() => {
   const hush = (text, language) => HUSH[language].includes(normalize(text));
 
   // Mot d'activation, avec les écritures que Whisper lui donne.
-  const WAKE = /^[^\p{L}]*(?:(?:ok|okay|hé|he|hey|eh|dis|salut|bonjour|hello)[^\p{L}]+)?(?:lucas|lukas|luca|loucas)(?![\p{L}])[^\p{L}\p{N}]*/iu;
+  const WAKE = /^[^\p{L}]*(?:(?:ok|okay|hé|he|hey|eh|dis|salut|bonjour|hello)[^\p{L}]+)?(?:lucas|lukas|luca|loucas)(?!\p{L})[^\p{L}\p{N}]*/iu;
 
   // Ce qui suit le mot d'activation (vide s'il est seul) ; `null` s'il manque.
   function afterWake(text) {
@@ -88,7 +88,7 @@ const commands = (() => {
 
   // Pour ouvrir la conversation depuis la page, un appel explicite : « Dis Lucas ».
   // Le seul prénom ne suffit pas, on peut parler de quelqu'un.
-  const CALL = /^[^\p{L}]*(?:(?:dis|dit|di|hé|he|hey|eh|ok|okay|salut|bonjour|hello)[^\p{L}]+(?:lucas|lukas|luca|loucas)|dilucas)(?![\p{L}])[^\p{L}\p{N}]*/iu;
+  const CALL = /^[^\p{L}]*(?:(?:dis|dit|di|hé|he|hey|eh|ok|okay|salut|bonjour|hello)[^\p{L}]+(?:lucas|lukas|luca|loucas)|dilucas)(?!\p{L})[^\p{L}\p{N}]*/iu;
   // « Hé Lucas » est souvent écrit « Et Lucas » : accepté seulement dit seul, sans quoi
   // « et Lucas, il vient ? » ouvrirait la conversation.
   const afterCall = (text) => {

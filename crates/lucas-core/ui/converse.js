@@ -243,7 +243,10 @@ const converse = (() => {
       if (at.length % 2) text = text.slice(0, at.at(-1).index);
     }
     // Un tableau en cours : ses lignes attendent la suite.
-    return text.replace(/(^|\n)([^\n]*\|[^\n]*(\n|$))+$/, '$1');
+    // Ligne par ligne : une expression régulière sur tout le texte pouvait s'enliser.
+    const lines = text.split(/(?<=\n)/);
+    while (lines.at(-1)?.includes('|')) lines.pop();
+    return lines.join('');
   }
 
   // Une hésitation au hasard par attente : une courte, puis une phrase.
@@ -258,7 +261,7 @@ const converse = (() => {
     let hesitated = 0;
     while (!signal.aborted) {
       const reply = find();
-      const done = !reply || !reply.job;
+      const done = !reply?.job;
       const content = reply?.content || '';
       let text = voice.speakable(done ? content : settled(content, !said));
       // Coupée à une virgule, la phrase n'est pas finie : pas de point ajouté.
@@ -468,6 +471,9 @@ const converse = (() => {
     return { source, volume };
   }
 
+  // La session tourne tant qu'elle n'est pas fermée ni remplacée.
+  const alive = (s) => session === s;
+
   const background = () => document.querySelectorAll('body > aside, body > main');
 
   // `called` : ouvert à la voix ou par claquements ; LUCAS répond « Oui ? » pour dire
@@ -516,7 +522,7 @@ const converse = (() => {
     } else if (called) {
       respond(s, { command: 'greet' });
     }
-    while (session === s) {
+    while (alive(s)) {
       try {
         await turn(s);
       } catch (error) {

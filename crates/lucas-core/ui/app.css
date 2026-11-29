@@ -660,4 +660,7 @@ nav.dragging .zone-loose { min-height: 40px; }
 
 /* Micro ouvert en attente d'un appel : un point jaune sur le bouton de conversation. */
 #immerse { position: relative; }
-#immerse.awaiting::after { content: ''; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); animation: hello-breathe 2.4s ease-in-out infinite; }
+#immerse.awaiting::after { content: ''; position: absolute; top: 3px; right: 3px; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
+@media (prefers-reduced-motion: no-preference) {
+  #immerse.awaiting::after { animation: hello-breathe 2.4s ease-in-out infinite; }
+}

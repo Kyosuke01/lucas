@@ -3,11 +3,12 @@
 import server
 
 engine = server.Engine("/models/whisper", "/models")
+FRENCH = "Bonjour, quelle est la capitale de la France ?"
 samples = {
-    "claire": ("fr", "Bonjour, quelle est la capitale de la France ?", ["capitale", "france"]),
+    "claire": ("fr", FRENCH, ["capitale", "france"]),
     "claire-en": ("en", "Hello, what is the capital of France?", ["capital", "france"]),
-    "siwis": ("fr", "Bonjour, quelle est la capitale de la France ?", ["capitale", "france"]),
-    "pierre": ("fr", "Bonjour, quelle est la capitale de la France ?", ["capitale", "france"]),
+    "siwis": ("fr", FRENCH, ["capitale", "france"]),
+    "pierre": ("fr", FRENCH, ["capitale", "france"]),
     "alba": ("en", "Hello, what is the capital of France?", ["capital", "france"]),
 }
 assert set(samples) == {*server.NATURAL, *server.VOICES}
