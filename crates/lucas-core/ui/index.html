@@ -168,6 +168,13 @@
               <option value="dark">Sombre</option>
             </select>
           </label>
+          <form id="vault-form" class="vault" novalidate hidden>
+            <p class="label">Mot de passe</p>
+            <p class="hint muted" id="vault-state"></p>
+            <input id="vault-password" type="password" aria-label="Mot de passe" placeholder="Mot de passe" autocomplete="off">
+            <input id="vault-confirm" type="password" aria-label="Confirmer le mot de passe" placeholder="Confirmer le mot de passe" autocomplete="off">
+            <button type="submit" class="secondary" id="vault-submit">Chiffrer mes données</button>
+          </form>
           <div class="links">
             <button type="button" class="link" id="export">Exporter les conversations</button>
             <button type="button" class="link danger" id="purge">Tout effacer</button>
@@ -180,6 +187,18 @@
   <aside id="details" class="details" aria-label="Infos de la discussion">
     <div id="details-body"></div>
   </aside>
+
+  <div id="lock" hidden>
+    <form id="unlock" novalidate>
+      <h2>LUCAS est verrouillé</h2>
+      <label class="field">Mot de passe
+        <input id="unlock-password" type="password" autocomplete="current-password">
+      </label>
+      <p id="unlock-error" class="failed" role="alert"></p>
+      <button type="submit" class="primary" id="unlock-submit">Déverrouiller</button>
+      <p class="hint muted">Mot de passe oublié : les données sont irrécupérables. <code>docker compose down -v</code> efface tout et repart de zéro.</p>
+    </form>
+  </div>
 
   <dialog id="dialog" aria-labelledby="dialog-title">
     <form method="dialog">
@@ -202,6 +221,7 @@
 
   <script src="/companion.js"></script>
   <script src="/markdown.js"></script>
+  <script src="/vault.js"></script>
   <script src="/app.js"></script>
   <script src="/pulls.js"></script>
   <script src="/previews.js"></script>

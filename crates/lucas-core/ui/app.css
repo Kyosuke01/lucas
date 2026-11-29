@@ -595,3 +595,12 @@ nav.dragging .zone-loose { min-height: 40px; }
 #attachments .thumb.text .page-text { height: 38px; font-size: 4px; }
 #attachments .thumb.text .caption { display: none; }
 #viewer .markdown { max-height: 65vh; overflow: auto; }
+
+.vault { display: grid; gap: 8px; margin-bottom: 18px; }
+.vault .hint { margin-top: 0; }
+.vault button { justify-self: start; }
+#lock { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: var(--bg); }
+#unlock { display: grid; gap: 10px; width: min(360px, 100%); }
+#unlock h2 { margin: 0 0 6px; font-size: 18px; color: var(--text); }
+#unlock input { min-height: 42px; padding: 8px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+#unlock .field { margin-bottom: 0; }

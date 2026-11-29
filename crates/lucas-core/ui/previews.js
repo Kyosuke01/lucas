@@ -55,13 +55,16 @@ const previews = (() => {
 
   async function put(id, record) {
     memory.set(id, record);
-    await use('readwrite', (store) => store.put(record, id));
+    const kept = await vault.sealRecord(record);
+    await use('readwrite', (store) => store.put(kept, id));
   }
 
   async function get(id) {
     if (!memory.has(id)) {
       const found = await use('readonly', (store) => store.get(id));
-      if (found) memory.set(id, found);
+      // Chiffré sans la bonne clé : pas d'aperçu.
+      const record = found && await vault.openRecord(found).catch(() => null);
+      if (record) memory.set(id, record);
     }
     return memory.get(id) || null;
   }
@@ -86,6 +89,19 @@ const previews = (() => {
     void use('readwrite', (store) => store.clear());
   }
 
+  // Repasse chaque aperçu enregistré par `change` : chiffrer ou déchiffrer.
+  // Renvoie le nombre de ceux qui n'ont pas pu être réécrits.
+  async function rewrite(change) {
+    let failed = 0;
+    const ids = (await use('readonly', (store) => store.getAllKeys())) || [];
+    for (const id of ids) {
+      const found = await use('readonly', (store) => store.get(id));
+      const changed = found && await change(found);
+      if (changed && changed !== found && (await use('readwrite', (store) => store.put(changed, id))) === null) failed += 1;
+    }
+    return failed;
+  }
+
   // Les adresses sont créées une fois : redessiner ne recharge pas les images.
   async function addresses(id) {
     if (!urls.has(id)) {
@@ -103,7 +119,7 @@ const previews = (() => {
 
   const known = (id) => urls.get(id);
 
-  return { put, get, remove, clear, addresses, known };
+  return { put, get, remove, clear, rewrite, addresses, known };
 })();
 
 // ── Préparation ──────────────────────────────────────────────────────────────

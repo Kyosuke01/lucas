@@ -65,11 +65,25 @@ navigateur (IndexedDB).
 ## Données
 
 - Les conversations, groupes et extraits de fichiers restent dans le navigateur.
-- `lucas_data` garde les réglages, les noms d'affichage et les clés d'API (en clair,
-  lisibles par LUCAS seul).
+- `lucas_data` garde les réglages, les noms d'affichage et les clés d'API, lisibles par
+  LUCAS seul, en clair sauf si un mot de passe est défini.
 - Les messages envoyés à une API externe quittent la machine.
+
+## Chiffrement par mot de passe
+
+Facultatif, dans Réglages → Système. Le mot de passe passe par Argon2id (64 Mio, 3 passes)
+et ouvre deux clés aléatoires (`vault.json`) : l'une chiffre les réglages, les clés d'API et
+les noms d'affichage ; l'autre, remise à la page, chiffre les discussions, les groupes et les
+aperçus du navigateur. AES-256-GCM dans les deux cas. Le mot de passe n'est enregistré nulle
+part : oublié, les données sont perdues (`docker compose down -v` repart de zéro).
+
+La page le demande à chaque nouvel onglet et après un redémarrage de LUCAS ; sans lui, l'API
+refuse tout sauf l'état du service. Retirer le mot de passe remet les données en clair.
+
+Ne sont pas chiffrés : les modèles, le thème et le modèle choisi, un export de conversations.
+Une copie en clair antérieure peut subsister sur le disque (navigateur, système de fichiers).
 
 ## Sécurité
 
-Pas d'authentification : le seul port publié l'est sur la machine elle-même, et l'API
-refuse les requêtes venant d'un autre site.
+Sans mot de passe, pas d'authentification : le seul port publié l'est sur la machine
+elle-même, et l'API refuse les requêtes venant d'un autre site.

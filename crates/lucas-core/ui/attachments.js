@@ -127,6 +127,7 @@ const attachments = (() => {
     };
     xhr.open('POST', `/api/files?name=${encodeURIComponent(file.name)}`);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    for (const [name, value] of Object.entries(vault.headers())) xhr.setRequestHeader(name, value);
     xhr.send(file);
     render();
   }
