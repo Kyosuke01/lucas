@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Avancement de LUCAS</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Plan : sobre, lisible. Couleurs en jetons ; le jaune ne sert qu'aux statuts « en cours ». */
+:root {
+  --bg: #f6f5f1; --fg: #1d2330; --muted: #5b6375; --line: #dcdfe6; --card: #ffffff;
+  --done: #2f7d4f; --todo: #8a92a3; --doing: #b7791f; --ask: #3b6fb6;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12151c; --fg: #e7ebf3; --muted: #9aa3b5; --line: #2a3142; --card: #1a1f2b;
+    --done: #5fc68a; --todo: #7d8699; --doing: #e0a33c; --ask: #7aa7e6;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12151c; --fg: #e7ebf3; --muted: #9aa3b5; --line: #2a3142; --card: #1a1f2b;
+  --done: #5fc68a; --todo: #7d8699; --doing: #e0a33c; --ask: #7aa7e6;
+  color-scheme: dark;
+}
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 15px/1.55 "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 28px 48px;
+}
+main { max-width: 760px; margin: 0 auto; }
+h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: -0.01em; text-wrap: balance; }
+.lead { color: var(--muted); margin: 0 0 28px; }
+h2 { font-size: 17px; margin: 32px 0 12px; }
+.phase { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0 0 4px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 4px 16px; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { display: grid; grid-template-columns: auto 1fr; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+li:first-child { border-top: 0; }
+.tag { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; height: fit-content; margin-top: 1px; border: 1px solid currentColor; }
+.done { color: var(--done); }
+.doing { color: var(--doing); }
+.todo { color: var(--todo); }
+.ask { color: var(--ask); }
+li small { display: block; color: var(--muted); margin-top: 2px; }
+code { font: 13px ui-monospace, "SF Mono", Menlo, monospace; }
+.note { color: var(--muted); font-size: 13px; margin-top: 8px; }
+ul.steps { margin: 6px 0 4px; padding-left: 18px; list-style: disc; }
+ul.steps li { display: list-item; padding: 2px 0; border: 0; color: var(--fg); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Avancement de LUCAS</h1>
+  <p class="lead">État au 28 novembre 2026, d'après le plan de projet.</p>
+
+  <p class="phase">Phase 1 · Base locale minimale</p>
+  <div class="card">
+    <ul>
+      <li><span class="tag done">Fait</span><span>Chat local avec Ollama et API compatibles OpenAI<small>Réponses en arrière-plan, Markdown, copie, modification, <code>/compact</code></small></span></li>
+      <li><span class="tag done">Fait</span><span>Gestion des modèles<small>Catalogue, import GGUF, nom d'affichage, renommer, supprimer</small></span></li>
+      <li><span class="tag done">Fait</span><span>Un modèle par discussion<small>Changer de modèle résume la discussion avec l'ancien (PR #74)</small></span></li>
+      <li><span class="tag done">Fait</span><span>Téléchargements de modèles<small>Plusieurs à la fois, pause, reprise, arrêt, reprise après rechargement (PR #74)</small></span></li>
+      <li><span class="tag done">Fait</span><span>Premier démarrage<small>LUCAS télécharge le modèle par défaut (<code>llama3.2:3b</code>) ; un <code>down -v</code> vide les discussions du navigateur</small></span></li>
+      <li><span class="tag done">Fait</span><span>Discussions épinglées et groupes, fichiers joints examinés dans un bac à sable</span></li>
+      <li><span class="tag done">Fait</span><span>Réglages, informations système, compagnon animé, démarrage Docker Compose</span></li>
+      <li><span class="tag done">Fait</span><span>Partiels orphelins retirés à la suppression d'un modèle<small>PR #80</small></span></li>
+      <li><span class="tag done">Fait</span><span>Suppression des fichiers à l'arrêt d'un téléchargement</span></li>
+      <li><span class="tag done">Fait</span><span>Fichiers joints effacés dès l'examen</span></li>
+      <li><span class="tag done">Fait</span><span>Aperçus des images effacés avec la discussion</span></li>
+      <li><span class="tag done">Fait</span><span>CI nettoyée, checks requis sur <code>main</code> et <code>preprod</code><small>PR #77</small></span></li>
+      <li><span class="tag done">Fait</span><span>Contour jaune retiré des champs<small>PR #79</small></span></li>
+      <li><span class="tag done">Fait</span><span>Branches <code>main</code> et <code>preprod</code> réalignées, ruleset <code>protect-preprod</code> réactivé</span></li>
+    </ul>
+  </div>
+
+  <p class="phase" style="margin-top: 32px">Phases suivantes</p>
+  <div class="card">
+    <ul>
+      <li><span class="tag todo">À faire</span><span><strong>Phase 2 · Ajout de la voix</strong><small>Transformer le chat local en assistant vocal.</small><ul class="steps"><li>Service local de transcription (Whisper)</li><li>Service local de synthèse vocale (Piper)</li><li>Orchestrateur Python : micro → transcription → modèle → voix</li><li>Mot-clé d'activation, si nécessaire</li><li>Commandes locales autorisées, déclenchées par la voix</li></ul><small>Résultat attendu : Un premier assistant vocal local qui répond et agit sans cloud.</small></span></li>
+      <li><span class="tag todo">À faire</span><span><strong>Phase 3 · Exécution d'actions locales</strong><small>Faire de LUCAS un assistant réellement exécutable sur la machine.</small><ul class="steps"><li>Registre des actions locales autorisées</li><li>Couche de permissions, confirmations et journal</li><li>Ordres en langage naturel traduits en actions concrètes</li><li>Profils d'usage : gaming, travail, stream, multimédia, maison</li><li>Routines complètes : lancer une scène de stream, ouvrir plusieurs applications, régler un environnement de travail, fermer ou démarrer des outils, exécuter des scripts préautorisés</li></ul><small>Résultat attendu : Des routines exécutées sur demande, dans le cadre des permissions.</small></span></li>
+      <li><span class="tag todo">À faire</span><span><strong>Phase 4 · Services locaux</strong><small>Rendre le projet maintenable et évolutif, et interagir avec des appareils si l'utilisateur le souhaite.</small><ul class="steps"><li>Services séparés dans une architecture Compose propre</li><li>Couche d'API ou d'agents locaux pour lire et ajuster les paramètres des services</li><li>Interfaces réseau internes stables, pour éviter les refontes</li><li>Autorisations détaillées par appareil et par service</li><li>Authentification locale</li><li>Appareils connectés et domotique, sur autorisation</li></ul><small>Résultat attendu : Une architecture qui peut piloter des appareils, si c'est autorisé.</small></span></li>
+    </ul>
+  </div>
+</main>
+</body>
+</html>
