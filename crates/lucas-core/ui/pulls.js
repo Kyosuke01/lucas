@@ -128,6 +128,37 @@ async function endDownload(model, entry) {
   void refreshModels();
 }
 
+// Retire les lignes suivies absentes de la liste : terminées pendant que la page était fermée.
+function dropFinished(list) {
+  const names = new Set(list.map((info) => info.model));
+  for (const [model, entry] of pulls) {
+    if (entry.followed && !entry.stopping && !names.has(model)) {
+      pulls.delete(model);
+      entry.row.remove();
+      void refreshModels();
+    }
+  }
+}
+
+// Met à jour la ligne d'un téléchargement dont cette page ne reçoit pas le flux.
+function showFollowed({ model, paused, progress }) {
+  const entry = pulls.get(model) || addRow(model, true);
+  if (!entry.followed || entry.stopping) return;
+  if (paused) {
+    pausedDownload(model, entry);
+    return;
+  }
+  entry.active = true;
+  setPauseButton(entry, false);
+  if (progress?.total) {
+    const percent = Math.floor(((progress.completed || 0) / progress.total) * 100);
+    entry.bar.value = percent;
+    entry.label.textContent = `${model} : fichier en cours, ${percent} % de ${size(progress.total)}`;
+  } else {
+    entry.label.textContent = `${model} : ${progress?.status || 'en cours'}`;
+  }
+}
+
 // Demande les téléchargements au serveur : après un rechargement, ils reprennent
 // leur place, et leur progression continue de s'afficher. La question n'est reposée
 // que tant qu'un téléchargement avance ; sinon `refreshModels` la repose au retour sur la page.
@@ -145,33 +176,8 @@ async function pollPulls() {
   } finally {
     polling = false;
   }
-  const names = new Set(list.map((info) => info.model));
-  for (const [model, entry] of pulls) {
-    // Terminé pendant que la page était fermée.
-    if (entry.followed && !entry.stopping && !names.has(model)) {
-      pulls.delete(model);
-      entry.row.remove();
-      void refreshModels();
-    }
-  }
-  for (const info of list) {
-    const entry = pulls.get(info.model) || addRow(info.model, true);
-    if (!entry.followed || entry.stopping) continue;
-    if (info.paused) {
-      pausedDownload(info.model, entry);
-      continue;
-    }
-    entry.active = true;
-    setPauseButton(entry, false);
-    const { progress } = info;
-    if (progress?.total) {
-      const percent = Math.floor(((progress.completed || 0) / progress.total) * 100);
-      entry.bar.value = percent;
-      entry.label.textContent = `${info.model} : fichier en cours, ${percent} % de ${size(progress.total)}`;
-    } else {
-      entry.label.textContent = `${info.model} : ${progress?.status || 'en cours'}`;
-    }
-  }
+  dropFinished(list);
+  list.forEach(showFollowed);
   pullIndicator();
   // Une seule question en attente à la fois.
   clearTimeout(pollTimer);
