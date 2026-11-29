@@ -56,7 +56,8 @@ services:
       OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-llama3.2:3b}
       LUCAS_OLLAMA_MODELS: /ollama/models
       LUCAS_VOICE_SOCKET: /voice/voice.sock
-    group_add: ["10001"]
+    # 10001 : fichiers des modèles ; 10002 : prise du service vocal.
+    group_add: ["10001", "10002"]
     volumes:
       - lucas_data:/data
       - lucas_uploads:/uploads
