@@ -81,6 +81,7 @@ async fn serves_the_interface() {
         ("/app.css", "text/css", ":root"),
         ("/app.js", "text/javascript", "/api/models"),
         ("/chat.js", "text/javascript", "/api/chat"),
+        ("/pulls.js", "text/javascript", "pollPulls"),
         ("/history.js", "text/javascript", "renderHistory"),
         ("/previews.js", "text/javascript", "indexedDB"),
         ("/attachments.js", "text/javascript", "/api/files"),
@@ -131,6 +132,7 @@ async fn every_route_is_guarded() {
         ("GET", "/"),
         ("GET", "/app.js"),
         ("GET", "/chat.js"),
+        ("GET", "/pulls.js"),
         ("GET", "/history.js"),
         ("GET", "/attachments.js"),
         ("GET", "/markdown.js"),
@@ -1257,6 +1259,8 @@ async fn a_download_goes_on_when_the_page_leaves() {
     let list: Value = serde_json::from_str(&answer).unwrap();
     assert_eq!(list["pulls"][0]["model"], "b:latest");
     assert_eq!(list["pulls"][0]["paused"], false);
+    // La progression se retrouve aussi.
+    assert_eq!(list["pulls"][0]["progress"]["status"], "pulling");
     let stop = request("DELETE", "/api/models/pull", json!({ "model": "b" }));
     assert_eq!(run(&app, stop).await.0, StatusCode::OK);
 }
@@ -1329,5 +1333,341 @@ async fn removing_a_model_also_removes_its_stale_partials() {
     assert_eq!(run(&app, delete).await.0, StatusCode::NO_CONTENT);
     assert!(!paths[0].exists(), "partiel non utilisé retiré");
     assert!(paths[1].exists(), "partiel d'un modèle installé gardé");
+    let _ = std::fs::remove_dir_all(models);
+}
+
+/// Faux Ollama qui reprend comme le vrai : il numérote de 0 à n-1 les morceaux de
+/// `blob` qu'il trouve, et échoue s'il lui en manque un à effacer. Compte les demandes.
+async fn resuming_ollama(models: std::path::PathBuf, blob: String) -> (String, Arc<Mutex<u32>>) {
+    let calls = Arc::new(Mutex::new(0));
+    let seen = calls.clone();
+    let app = Router::new().route(
+        "/api/pull",
+        post(move || {
+            let (models, blob, seen) = (models.clone(), blob.clone(), seen.clone());
+            async move {
+                *seen.lock().unwrap() += 1;
+                let directory = models.join("blobs");
+                let prefix = format!("{blob}-partial-");
+                let found = std::fs::read_dir(&directory)
+                    .unwrap()
+                    .filter(|entry| {
+                        let name = entry.as_ref().unwrap().file_name();
+                        name.to_string_lossy().starts_with(&prefix)
+                    })
+                    .count();
+                let missing = (0..found).find(|n| !directory.join(format!("{prefix}{n}")).exists());
+                let last = match missing {
+                    Some(n) => json!({ "error": format!(
+                        "remove /root/.ollama/models/blobs/{prefix}{n}: no such file or directory"
+                    ) }),
+                    None => json!({ "status": "success" }),
+                };
+                let first = json!({ "status": "pulling", "digest": blob.replacen('-', ":", 1) });
+                format!("{first}\n{last}\n")
+            }
+        }),
+    );
+    (serve(app).await, calls)
+}
+
+/// LUCAS qui voit le dossier des modèles.
+fn app_with_models(ollama_url: &str, models: &std::path::Path) -> Router {
+    router(Config {
+        model: "a".into(),
+        ollama_url: ollama_url.into(),
+        data: None,
+        uploads: None,
+        ollama_models: Some(models.to_path_buf()),
+    })
+}
+
+/// Crée ces fichiers dans `blobs` et renvoie leurs chemins.
+fn blob_files(models: &std::path::Path, names: &[String]) -> Vec<std::path::PathBuf> {
+    let blobs = models.join("blobs");
+    std::fs::create_dir_all(&blobs).unwrap();
+    names
+        .iter()
+        .map(|name| {
+            let path = blobs.join(name);
+            std::fs::write(&path, "x").unwrap();
+            path
+        })
+        .collect()
+}
+
+fn age(path: &std::path::Path, seconds: u64) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(then)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_download_with_missing_parts_is_cleared_and_retried() {
+    let blob = format!("sha256-{}", "a".repeat(64));
+    let other = format!("sha256-{}", "b".repeat(64));
+    let models = temporary_data("repair");
+    // L'état relevé après un arrêt : seuls des morceaux épars ont survécu.
+    let broken = blob_files(
+        &models,
+        &["-partial", "-partial-4", "-partial-5", "-partial-11"].map(|s| format!("{blob}{s}")),
+    );
+    let untouched = blob_files(&models, &[format!("{other}-partial-3")]);
+    let (url, calls) = resuming_ollama(models.clone(), blob).await;
+    let pull = request("POST", "/api/models/pull", json!({ "model": "b" }));
+    let (status, answer) = run(&app_with_models(&url, &models), pull).await;
+    assert_eq!(status, StatusCode::OK);
+    // La page voit la réussite, jamais l'erreur.
+    assert!(answer.contains(r#""status":"success""#), "{answer}");
+    assert!(!answer.contains("error"), "{answer}");
+    assert_eq!(*calls.lock().unwrap(), 2);
+    for path in &broken {
+        assert!(!path.exists(), "{path:?}");
+    }
+    assert!(untouched[0].exists(), "un autre fichier a été touché");
+    let _ = std::fs::remove_dir_all(models);
+}
+
+#[tokio::test]
+async fn a_download_that_still_fails_is_retried_only_once() {
+    let blob = format!("sha256-{}", "a".repeat(64));
+    let models = temporary_data("stubborn");
+    // Un jeu intact : il n'y a rien à réparer, il doit rester.
+    let healthy = blob_files(
+        &models,
+        &["-partial", "-partial-0", "-partial-1"].map(|s| format!("{blob}{s}")),
+    );
+    let calls = Arc::new(Mutex::new(0));
+    let seen = calls.clone();
+    let error = format!("remove /m/blobs/{blob}-partial-0: no such file or directory");
+    let url = serve(Router::new().route(
+        "/api/pull",
+        post(move || {
+            *seen.lock().unwrap() += 1;
+            let line = format!("{}\n", json!({ "error": error }));
+            async move { line }
+        }),
+    ))
+    .await;
+    let pull = request("POST", "/api/models/pull", json!({ "model": "b" }));
+    let (status, answer) = run(&app_with_models(&url, &models), pull).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(answer.contains("no such file or directory"), "{answer}");
+    assert_eq!(*calls.lock().unwrap(), 2);
+    for path in &healthy {
+        assert!(path.exists(), "{path:?}");
+    }
+    let _ = std::fs::remove_dir_all(models);
+}
+
+#[tokio::test]
+async fn a_partial_set_with_one_recent_file_is_kept_whole() {
+    let url = fake_ollama().await;
+    let models = temporary_data("whole");
+    let blob = format!("sha256-{}", "a".repeat(64));
+    let files = blob_files(
+        &models,
+        &["-partial", "-partial-0", "-partial-1"].map(|s| format!("{blob}{s}")),
+    );
+    age(&files[0], 3600);
+    age(&files[1], 3600);
+    let delete = request("DELETE", "/api/models", json!({ "model": "a:1b" }));
+    let app = app_with_models(&url, &models);
+    assert_eq!(run(&app, delete).await.0, StatusCode::NO_CONTENT);
+    for path in &files {
+        assert!(path.exists(), "jeu entamé : {path:?}");
+    }
+    let _ = std::fs::remove_dir_all(models);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn files_of_a_linked_manifest_survive_a_stop() {
+    let hex = |c: &str| c.repeat(64);
+    let digest = |c: &str| format!("sha256:{}", hex(c));
+    let url = endless_pull(vec![digest("c"), digest("d"), digest("e")]).await;
+    let models = temporary_data("linked");
+    let files = blob_files(
+        &models,
+        &["c", "d", "e"].map(|c| format!("sha256-{}", hex(c))),
+    );
+    // `c` est le manifeste lui-même, atteint par un lien ; il cite `d`.
+    std::fs::write(
+        &files[0],
+        json!({ "layers": [{ "digest": digest("d") }] }).to_string(),
+    )
+    .unwrap();
+    let folder = models.join("manifests-v2/ollama.com/library/autre");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(
+        format!("../../../../blobs/sha256-{}", hex("c")),
+        folder.join("1b"),
+    )
+    .unwrap();
+    let app = app_with_models(&url, &models);
+    let _body = started_pull(&app).await;
+    let stop = request("DELETE", "/api/models/pull", json!({ "model": "b" }));
+    let (_, answer) = run(&app, stop).await;
+    assert_eq!(removed_of(&answer), true);
+    assert!(files[0].exists(), "manifeste lié effacé");
+    assert!(files[1].exists(), "fichier d'un modèle installé effacé");
+    assert!(!files[2].exists(), "fichier du téléchargement arrêté gardé");
+    let _ = std::fs::remove_dir_all(models);
+}
+
+/// Faux Ollama dont chaque demande de téléchargement reçoit la réponse suivante.
+async fn scripted_pull(answers: Vec<(u16, Value)>) -> String {
+    let answers = Arc::new(Mutex::new(std::collections::VecDeque::from(answers)));
+    serve(Router::new().route(
+        "/api/pull",
+        post(move || {
+            let (status, line) = answers
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("demande en trop");
+            async move { (StatusCode::from_u16(status).unwrap(), format!("{line}\n")) }
+        }),
+    ))
+    .await
+}
+
+fn missing_part(c: &str) -> Value {
+    let name = format!("sha256-{}", c.repeat(64));
+    json!({ "error": format!("remove /m/blobs/{name}-partial-0: no such file or directory") })
+}
+
+async fn pulled(url: &str, models: &std::path::Path) -> (StatusCode, String) {
+    let pull = request("POST", "/api/models/pull", json!({ "model": "b" }));
+    run(&app_with_models(url, models), pull).await
+}
+
+#[tokio::test]
+async fn each_broken_file_gets_its_own_retry() {
+    let models = temporary_data("several");
+    let success = json!({ "status": "success" });
+    let url = scripted_pull(vec![
+        (200, missing_part("a")),
+        (200, missing_part("b")),
+        (200, success),
+    ])
+    .await;
+    let (_, answer) = pulled(&url, &models).await;
+    assert!(
+        answer.contains("success") && !answer.contains("error"),
+        "{answer}"
+    );
+    let _ = std::fs::remove_dir_all(models);
+}
+
+#[tokio::test]
+async fn a_refused_download_says_why() {
+    let models = temporary_data("refused");
+    let refusal = json!({ "error": "refus" });
+    let url = scripted_pull(vec![(500, refusal.clone())]).await;
+    let (status, answer) = pulled(&url, &models).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(answer.contains("refus"), "{answer}");
+    // Refus du nouvel essai : la page lit déjà, il arrive dans son flux.
+    let url = scripted_pull(vec![(200, missing_part("a")), (500, refusal)]).await;
+    let (status, answer) = pulled(&url, &models).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(answer.contains(r#""error":"refus""#), "{answer}");
+    let _ = std::fs::remove_dir_all(models);
+}
+
+#[tokio::test]
+async fn a_file_shared_by_two_downloads_waits_for_the_last_stop() {
+    let url = endless_pull(vec![format!("sha256:{}", "a".repeat(64))]).await;
+    let models = temporary_data("twice");
+    let files = blob_files(&models, &[format!("sha256-{}-partial", "a".repeat(64))]);
+    let app = app_with_models(&url, &models);
+    let _first = started_pull(&app).await;
+    let second = request("POST", "/api/models/pull", json!({ "model": "c" }));
+    let mut body = app
+        .clone()
+        .oneshot(second)
+        .await
+        .unwrap()
+        .into_body()
+        .into_data_stream();
+    body.next().await.unwrap().unwrap();
+    let stop = |model: &str| request("DELETE", "/api/models/pull", json!({ "model": model }));
+    run(&app, stop("b")).await;
+    assert!(files[0].exists(), "fichier encore utilisé");
+    run(&app, stop("c")).await;
+    assert!(!files[0].exists());
+    let _ = std::fs::remove_dir_all(models);
+}
+
+#[tokio::test]
+async fn removing_a_model_spares_a_paused_download() {
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let line = format!("{}\n", json!({ "status": "pulling", "digest": digest }));
+    let url = serve(
+        Router::new()
+            .route(
+                "/api/pull",
+                post(move || async move {
+                    let first = futures_util::stream::iter([Ok::<_, std::io::Error>(line)]);
+                    Body::from_stream(first.chain(futures_util::stream::pending()))
+                }),
+            )
+            .route("/api/delete", delete(|| async { StatusCode::OK })),
+    )
+    .await;
+    let models = temporary_data("paused");
+    let files = blob_files(&models, &[format!("sha256-{}-partial", "a".repeat(64))]);
+    age(&files[0], 3600);
+    let app = app_with_models(&url, &models);
+    let _body = started_pull(&app).await;
+    let pause = request("POST", "/api/models/pause", json!({ "model": "b" }));
+    assert_eq!(run(&app, pause).await.0, StatusCode::NO_CONTENT);
+    let removal = request("DELETE", "/api/models", json!({ "model": "autre" }));
+    assert_eq!(run(&app, removal).await.0, StatusCode::NO_CONTENT);
+    assert!(files[0].exists(), "la reprise a perdu son fichier");
+    let _ = std::fs::remove_dir_all(models);
+}
+
+#[tokio::test]
+async fn a_stop_that_cannot_erase_says_so() {
+    let hex = "a".repeat(64);
+    for unreadable_manifest in [true, false] {
+        let url = endless_pull(vec![format!("sha256:{hex}")]).await;
+        let models = temporary_data(&format!("stuck-{unreadable_manifest}"));
+        let partial = models.join(format!("blobs/sha256-{hex}-partial"));
+        if unreadable_manifest {
+            blob_files(&models, &[format!("sha256-{hex}-partial")]);
+            std::fs::create_dir_all(models.join("manifests")).unwrap();
+            std::fs::write(models.join("manifests/1b"), [0xff, 0xfe]).unwrap();
+        } else {
+            // Un dossier à la place du fichier : l'effacer échoue.
+            std::fs::create_dir_all(&partial).unwrap();
+        }
+        let app = app_with_models(&url, &models);
+        let _body = started_pull(&app).await;
+        let stop = request("DELETE", "/api/models/pull", json!({ "model": "b" }));
+        let (_, answer) = run(&app, stop).await;
+        assert_eq!(removed_of(&answer), false, "{answer}");
+        assert!(partial.exists());
+        let _ = std::fs::remove_dir_all(models);
+    }
+}
+
+#[tokio::test]
+async fn a_download_that_cannot_be_repaired_shows_the_error() {
+    let blob = format!("sha256-{}", "a".repeat(64));
+    let models = temporary_data("unrepairable");
+    std::fs::create_dir_all(models.join(format!("blobs/{blob}-partial-4"))).unwrap();
+    let (url, calls) = resuming_ollama(models.clone(), blob).await;
+    let (status, answer) = pulled(&url, &models).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(answer.contains("no such file or directory"), "{answer}");
+    // Rien de réparé : pas de nouvel essai.
+    assert_eq!(*calls.lock().unwrap(), 1);
     let _ = std::fs::remove_dir_all(models);
 }

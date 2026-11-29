@@ -1,7 +1,8 @@
 //! Téléchargement d'un modèle : pause, reprise ou arrêt. Il continue même si la
 //! page est fermée ou rechargée ; la page le retrouve par `GET /api/models/pulls`.
 //! Ollama garde les fichiers partiels sans offrir de les effacer : LUCAS les
-//! supprime à l'arrêt, sauf ceux qu'utilise un modèle installé.
+//! supprime à l'arrêt, sauf ceux qu'utilise un modèle installé. Il répare aussi un
+//! jeu de partiels auquel il manque des morceaux, qu'Ollama ne sait pas reprendre.
 
 use crate::{
     App,
@@ -76,23 +77,76 @@ fn valid_digest(digest: &str) -> bool {
         .is_some_and(|hex| hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// Relève les empreintes et la dernière ligne des lignes complètes.
-fn collect(pending: &mut Vec<u8>, chunk: &[u8], digests: &Digests, progress: &Progress) {
-    pending.extend_from_slice(chunk);
-    while let Some(end) = pending.iter().position(|&b| b == b'\n') {
-        let line: Vec<u8> = pending.drain(..=end).collect();
-        let value: Value = serde_json::from_slice(&line).unwrap_or_default();
-        if value.is_null() {
-            continue;
-        }
-        if let Some(digest) = value["digest"].as_str().filter(|d| valid_digest(d)) {
-            lock(digests).insert(digest.to_string());
-        }
-        *lock(progress) = value;
+/// Retient l'empreinte annoncée et la dernière ligne reçue.
+fn record(value: Value, digests: &Digests, progress: &Progress) {
+    if value.is_null() {
+        return;
     }
+    if let Some(digest) = value["digest"].as_str().filter(|d| valid_digest(d)) {
+        lock(digests).insert(digest.to_string());
+    }
+    *lock(progress) = value;
 }
 
-/// Texte de tous les manifestes : les fichiers qu'ils citent servent à un modèle.
+/// Blob (`sha256-…`) auquel Ollama dit qu'il manque des morceaux. Il numérote ceux
+/// qu'il trouve de 0 à n-1 et échoue en effaçant un numéro qui n'existe pas : sans
+/// réparation, chaque nouvel essai échouerait de même.
+fn broken_blob(line: &Value) -> Option<String> {
+    let error = line["error"].as_str()?;
+    if !error.contains("-partial-") || !error.contains("no such file or directory") {
+        return None;
+    }
+    let start = error.find("sha256-")?;
+    let blob = error.get(start..start + "sha256-".len() + 64)?;
+    valid_digest(&blob.replacen('-', ":", 1)).then(|| blob.to_string())
+}
+
+/// Efface les partiels de `blob` s'il lui manque des morceaux. Un jeu numéroté sans
+/// trou depuis 0 est peut-être déjà celui d'un nouvel essai : il reste.
+fn repair(models: &Path, blob: &str) -> std::io::Result<()> {
+    let Some(files) = partial_sets(models)?.remove(blob) else {
+        return Ok(());
+    };
+    let prefix = format!("{blob}-partial-");
+    let mut parts: Vec<usize> = files
+        .iter()
+        .filter_map(|file| {
+            let name = file.file_name()?.to_str()?;
+            name.strip_prefix(&prefix)?.parse().ok()
+        })
+        .collect();
+    parts.sort_unstable();
+    if !parts.is_empty() && parts.iter().enumerate().all(|(index, &part)| index == part) {
+        return Ok(());
+    }
+    for file in files {
+        match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Exécute un travail sur le disque hors des tâches asynchrones.
+async fn off_thread<T: Send + 'static>(
+    work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> std::io::Result<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+/// Texte de ce que citent les modèles installés : un fichier cité leur sert. Ollama
+/// range les manifestes dans `manifests` et `manifests-v2`.
+fn cited(models: &Path) -> std::io::Result<String> {
+    let mut text = String::new();
+    for folder in ["manifests", "manifests-v2"] {
+        manifests(&models.join(folder), &mut text)?;
+    }
+    Ok(text)
+}
+
 fn manifests(directory: &Path, text: &mut String) -> std::io::Result<()> {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -101,20 +155,49 @@ fn manifests(directory: &Path, text: &mut String) -> std::io::Result<()> {
     };
     for entry in entries {
         let path = entry?.path();
+        // Un manifeste peut être un lien vers un blob : ce blob sert aussi.
+        if let Ok(target) = std::fs::read_link(&path)
+            && let Some(name) = target.file_name()
+        {
+            text.push_str(&name.to_string_lossy().replacen('-', ":", 1));
+            text.push('\n');
+        }
         if path.is_dir() {
             manifests(&path, text)?;
-        } else {
-            text.push_str(&std::fs::read_to_string(&path)?);
+            continue;
+        }
+        match std::fs::read_to_string(&path) {
+            Ok(content) => text.push_str(&content),
+            // Lien cassé : rien à lire.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(())
 }
 
+/// Fichiers partiels rangés par blob : `-partial` et ses morceaux `-partial-N`.
+fn partial_sets(models: &Path) -> std::io::Result<HashMap<String, Vec<PathBuf>>> {
+    let mut sets: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    let entries = match std::fs::read_dir(models.join("blobs")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(sets),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some((blob, _)) = name.split_once("-partial") {
+            sets.entry(blob.to_string()).or_default().push(entry.path());
+        }
+    }
+    Ok(sets)
+}
+
 /// Fichiers à effacer pour ces empreintes : ceux qu'aucun modèle installé n'utilise.
 /// Un fichier de modèle installé n'est jamais retenu, même partagé.
 fn plan(models: &Path, digests: &HashSet<String>) -> std::io::Result<Vec<PathBuf>> {
-    let mut used = String::new();
-    manifests(&models.join("manifests"), &mut used)?;
+    let used = cited(models)?;
     let unused: Vec<String> = digests
         .iter()
         .filter(|digest| !used.contains(digest.as_str()))
@@ -152,36 +235,33 @@ pub fn claimed(app: &App) -> HashSet<String> {
 }
 
 /// Efface les fichiers partiels que plus aucun modèle ni téléchargement ne tient, et
-/// qui n'ont pas bougé depuis `min_age`. Renvoie leur nombre.
+/// qui n'ont pas bougé depuis `min_age`. Ceux d'un même blob partent ensemble ou
+/// restent ensemble : Ollama ne sait pas reprendre un jeu incomplet. Renvoie leur nombre.
 pub fn sweep_partials(
     models: &Path,
     claimed: &HashSet<String>,
     min_age: Duration,
 ) -> std::io::Result<usize> {
-    let mut used = String::new();
-    manifests(&models.join("manifests"), &mut used)?;
-    let entries = match std::fs::read_dir(models.join("blobs")) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error),
-    };
+    let used = cited(models)?;
     let mut removed = 0;
-    for entry in entries {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some((blob, _)) = name.split_once("-partial") else {
-            continue;
-        };
+    for (blob, files) in partial_sets(models)? {
         let digest = blob.replacen('-', ":", 1);
         if used.contains(&digest) || claimed.contains(&digest) {
             continue;
         }
-        let age = entry.metadata()?.modified()?.elapsed().unwrap_or_default();
-        if age < min_age {
+        // Un seul fichier récent suffit à garder tout le jeu.
+        let mut recent = false;
+        for file in &files {
+            let modified = std::fs::metadata(file)?.modified()?;
+            recent |= modified.elapsed().unwrap_or_default() < min_age;
+        }
+        if recent {
             continue;
         }
-        std::fs::remove_file(entry.path())?;
-        removed += 1;
+        for file in files {
+            std::fs::remove_file(file)?;
+            removed += 1;
+        }
     }
     Ok(removed)
 }
@@ -211,7 +291,8 @@ async fn clean(
                 }
             }
         }
-        let found = match plan(models, &targets) {
+        let folder = models.clone();
+        let found = match off_thread(move || plan(&folder, &targets)).await {
             Ok(found) => found,
             Err(error) => {
                 eprintln!("Fichiers partiels non supprimés : {error}");
@@ -258,25 +339,72 @@ pub async fn start(
     let (lines, received) = mpsc::unbounded_channel::<Result<Bytes, reqwest::Error>>();
     let http = app.http.clone();
     let url = format!("{}/api/pull", app.config.ollama_url);
+    let models = app.config.ollama_models.clone();
     // Une tâche à part : elle continue même si la page s'en va.
     tokio::spawn(async move {
         let work_digests = digests.clone();
         let work = async move {
-            let mut chunks = match send(http.post(url).json(&target)).await {
-                Ok(response) => response.bytes_stream(),
-                Err(failure) => {
-                    let _ = ready.send(Err(failure));
-                    return;
+            let mut ready = Some(ready);
+            // Blobs déjà réparés : un seul nouvel essai pour chacun.
+            let mut repaired = HashSet::new();
+            'attempt: loop {
+                let mut chunks = match send(http.post(&url).json(&target)).await {
+                    Ok(response) => response.bytes_stream(),
+                    Err(Failure(status, message)) => {
+                        match ready.take() {
+                            Some(ready) => {
+                                let _ = ready.send(Err(Failure(status, message)));
+                            }
+                            // La page lit déjà : l'échec arrive dans son flux.
+                            None => {
+                                let line = format!("{}\n", json!({ "error": message }));
+                                let _ = lines.send(Ok(line.into()));
+                            }
+                        }
+                        return;
+                    }
+                };
+                if let Some(ready) = ready.take() {
+                    let _ = ready.send(Ok(()));
                 }
-            };
-            let _ = ready.send(Ok(()));
-            let mut pending = Vec::new();
-            while let Some(chunk) = chunks.next().await {
-                if let Ok(bytes) = &chunk {
-                    collect(&mut pending, bytes, &work_digests, &progress);
+                let mut pending = Vec::new();
+                while let Some(chunk) = chunks.next().await {
+                    let bytes = match chunk {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            let _ = lines.send(Err(error));
+                            continue;
+                        }
+                    };
+                    pending.extend_from_slice(&bytes);
+                    // Les lignes entières de ce morceau partent d'un bloc.
+                    let mut whole = Vec::new();
+                    while let Some(end) = pending.iter().position(|&b| b == b'\n') {
+                        let line: Vec<u8> = pending.drain(..=end).collect();
+                        let value: Value = serde_json::from_slice(&line).unwrap_or_default();
+                        if let Some(blob) = broken_blob(&value)
+                            && let Some(folder) = models.clone()
+                            && repaired.insert(blob.clone())
+                        {
+                            match off_thread(move || repair(&folder, &blob)).await {
+                                // La page ne voit pas l'erreur : le téléchargement reprend.
+                                Ok(()) => continue 'attempt,
+                                Err(error) => eprintln!("Partiels non réparés : {error}"),
+                            }
+                        }
+                        record(value, &work_digests, &progress);
+                        whole.extend(line);
+                    }
+                    // Une page fermée n'arrête rien : le téléchargement va jusqu'au bout.
+                    if !whole.is_empty() {
+                        let _ = lines.send(Ok(whole.into()));
+                    }
                 }
-                // Une page fermée n'arrête rien : le téléchargement va jusqu'au bout.
-                let _ = lines.send(chunk);
+                // Dernière ligne sans retour à la ligne.
+                if !pending.is_empty() {
+                    let _ = lines.send(Ok(pending.into()));
+                }
+                return;
             }
         };
         // Abandonner `work` coupe la liaison : Ollama cesse alors de télécharger.
@@ -399,4 +527,127 @@ pub async fn cancel(
         }
     }
     Ok(progress_stream(rx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lucas-pull-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("blobs")).unwrap();
+        dir
+    }
+
+    fn blob(c: char) -> String {
+        format!("sha256-{}", c.to_string().repeat(64))
+    }
+
+    /// Écrit (ou réécrit, donc rajeunit) un fichier de `blobs`.
+    fn write(models: &Path, name: &str) -> PathBuf {
+        let path = models.join("blobs").join(name);
+        std::fs::write(&path, "x").unwrap();
+        path
+    }
+
+    fn set(models: &Path, blob: &str, parts: &[usize]) -> Vec<PathBuf> {
+        let mut files = vec![write(models, &format!("{blob}-partial"))];
+        files.extend(
+            parts
+                .iter()
+                .map(|n| write(models, &format!("{blob}-partial-{n}"))),
+        );
+        files
+    }
+
+    fn age(file: &Path) {
+        let then = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let options = std::fs::File::options().write(true).open(file).unwrap();
+        options.set_modified(then).unwrap();
+    }
+
+    #[test]
+    fn recognises_only_the_missing_part_error() {
+        let say = |text: &str| broken_blob(&json!({ "error": text }));
+        let name = blob('a');
+        let missing = format!("remove /m/blobs/{name}-partial-0: no such file or directory");
+        assert_eq!(say(&missing), Some(name.clone()));
+        for other in [
+            format!("open /m/blobs/{name}: no such file or directory"),
+            format!("remove /m/blobs/{name}-partial-0: permission denied"),
+            "remove /m/blobs/sha256-abc-partial-0: no such file or directory".into(),
+            format!(
+                "remove /m/{}-partial-0: no such file or directory",
+                blob('z')
+            ),
+        ] {
+            assert_eq!(say(&other), None, "{other}");
+        }
+        assert_eq!(broken_blob(&json!({ "status": "success" })), None);
+    }
+
+    #[test]
+    fn repairs_only_a_set_with_missing_parts() {
+        let models = folder("repair");
+        let name = blob('a');
+        let other = write(&models, &format!("{}-partial-3", blob('b')));
+        for parts in [&[0, 2][..], &[1, 2], &[]] {
+            let files = set(&models, &name, parts);
+            repair(&models, &name).unwrap();
+            assert!(files.iter().all(|file| !file.exists()), "{parts:?}");
+        }
+        // Douze morceaux : l'ordre des noms (0, 1, 10, 11, 2…) n'est pas celui des numéros.
+        let files = set(&models, &name, &(0..12).collect::<Vec<_>>());
+        repair(&models, &name).unwrap();
+        assert!(files.iter().all(|file| file.exists()));
+        assert!(other.exists());
+        repair(&models.join("absent"), &name).unwrap();
+        let _ = std::fs::remove_dir_all(models);
+    }
+
+    #[test]
+    fn sweeps_a_set_only_when_all_of_it_is_stale() {
+        let models = folder("stale");
+        let name = blob('a');
+        let none = HashSet::new();
+        // Un seul fichier récent, à chaque place, garde tout.
+        for recent in 0..3 {
+            let files = set(&models, &name, &[0, 1]);
+            for (index, file) in files.iter().enumerate() {
+                if index != recent {
+                    age(file);
+                }
+            }
+            assert_eq!(sweep_partials(&models, &none, SWEEP_AGE).unwrap(), 0);
+            assert!(files.iter().all(|file| file.exists()), "{recent}");
+        }
+        set(&models, &name, &[0, 1]).iter().for_each(|f| age(f));
+        let claimed = HashSet::from([name.replacen('-', ":", 1)]);
+        assert_eq!(sweep_partials(&models, &claimed, SWEEP_AGE).unwrap(), 0);
+        assert_eq!(sweep_partials(&models, &none, SWEEP_AGE).unwrap(), 3);
+        let _ = std::fs::remove_dir_all(models);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_manifest_stops_every_removal() {
+        let models = folder("manifest");
+        let name = blob('a');
+        let digests = HashSet::from([name.replacen('-', ":", 1)]);
+        let manifests = models.join("manifests/registry");
+        std::fs::create_dir_all(&manifests).unwrap();
+        std::os::unix::fs::symlink("absent", manifests.join("broken")).unwrap();
+        // Un lien cassé n'empêche rien.
+        set(&models, &name, &[]);
+        let swept = sweep_partials(&models, &HashSet::new(), Duration::ZERO);
+        assert_eq!(swept.unwrap(), 1);
+        // Un manifeste illisible, si : on ignore ce qu'il protège.
+        let files = set(&models, &name, &[]);
+        std::fs::write(manifests.join("1b"), [0xff, 0xfe]).unwrap();
+        assert!(sweep_partials(&models, &HashSet::new(), Duration::ZERO).is_err());
+        assert!(plan(&models, &digests).is_err());
+        assert!(files[0].exists());
+        let _ = std::fs::remove_dir_all(models);
+    }
 }
