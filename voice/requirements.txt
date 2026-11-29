@@ -1,0 +1,7 @@
+# Versions fixées : l'image doit se reconstruire à l'identique.
+faster-whisper==1.2.1
+# Moteur de synthèse, sous licence GPL-3.0 : programme séparé, appelé par HTTP.
+piper-tts==1.8.0
+ctranslate2==4.9.1
+onnxruntime==1.32.0
+av==19.0.2

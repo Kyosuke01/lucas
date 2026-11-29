@@ -17,6 +17,7 @@ mod system;
 mod title;
 mod ui;
 mod vault;
+mod voice;
 
 use axum::{
     Json, Router,
@@ -48,12 +49,16 @@ pub struct Config {
     /// Dossier des modèles d'Ollama, pour effacer les téléchargements arrêtés ;
     /// `None` : les fichiers partiels restent.
     pub ollama_models: Option<std::path::PathBuf>,
+    /// Prise Unix du service vocal ; `None` : pas de voix.
+    pub voice_socket: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone)]
 struct App {
     config: Config,
     http: reqwest::Client,
+    /// Client du service vocal, relié à sa prise.
+    voice: Option<reqwest::Client>,
     /// Noms en cours d'écriture dans Ollama.
     busy: names::Busy,
     aliases: aliases::Aliases,
@@ -92,6 +97,7 @@ fn build(config: Config) -> (Router, App) {
         aliases: aliases::Aliases::load(data("aliases.json"), vault.clone()),
         settings: settings::Store::load(data("settings.json"), vault.clone()),
         vault,
+        voice: voice::client(config.voice_socket.as_deref()),
         config,
         busy: names::Busy::default(),
         // Ollama est local : aucun proxy système ne doit s'interposer.
@@ -129,6 +135,12 @@ fn build(config: Config) -> (Router, App) {
             post(ollama::chat).layer(DefaultBodyLimit::max(CHAT_LIMIT)),
         )
         .route("/api/chat/{id}", get(jobs::follow).delete(jobs::cancel))
+        .route("/api/voice", get(voice::status))
+        .route(
+            "/api/voice/transcribe",
+            post(voice::transcribe).layer(DefaultBodyLimit::max(voice::AUDIO_LIMIT)),
+        )
+        .route("/api/voice/speak", post(voice::speak))
         .route(
             "/api/files",
             post(files::upload).layer(DefaultBodyLimit::disable()),

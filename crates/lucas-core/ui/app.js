@@ -243,6 +243,7 @@ async function readLines(response, onLine) {
 
 function show(view) {
   for (const id of ['chat', 'models', 'settings']) $(id).hidden = view !== id;
+  if (view !== 'chat') voice.leave();
   drawer(false);
   notice('');
   if (view === 'models') void refreshModels();
@@ -813,4 +814,5 @@ window.addEventListener('DOMContentLoaded', async () => {
   void refreshModels();
   void refreshSystem();
   void loadSettings();
+  void voice.start();
 });

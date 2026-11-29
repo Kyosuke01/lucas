@@ -2,6 +2,7 @@
 
 ```
 Navigateur ──► lucas-core :8080 ──► ollama :11434
+                     ├──► lucas-voice (prise Unix, sans réseau)
                      ├──► API compatibles OpenAI (facultatif)
                      └──► volume `lucas_uploads` ◄── lucas-sandbox (sans réseau)
 ```
@@ -10,11 +11,40 @@ Navigateur ──► lucas-core :8080 ──► ollama :11434
 |---|---|---|---|
 | `ollama` | non publié | `ollama_data` | Sert les modèles |
 | `ollama-perms` | aucun réseau | `ollama_data` | Ouvre à LUCAS le dossier des fichiers de modèles, puis s'arrête |
-| `lucas-core` | 8080 | `lucas_data`, `lucas_uploads`, `ollama_data` | Interface et API (Rust) |
+| `lucas-core` | 8080 | `lucas_data`, `lucas_uploads`, `ollama_data`, `lucas_voice` | Interface et API (Rust) |
+| `lucas-voice` | aucun réseau | `lucas_voice` | Transcrit la voix et lit les réponses |
 | `lucas-sandbox` | aucun réseau | `lucas_uploads` | Examine les fichiers joints |
 
 `crates/lucas-core` contient le serveur (`src/`), l'interface sans dépendance (`ui/`)
-et les tests (`tests/`).
+et les tests (`tests/`). `voice/` contient le service vocal (Python) et ses tests.
+
+## Voix
+
+```
+micro du navigateur ──► lucas-core ──► lucas-voice (Whisper) ──► texte dans la saisie
+bouton « Écouter »  ──► lucas-core ──► lucas-voice (Piper)   ──► son joué par la page
+```
+
+- Le micro est celui du navigateur : sur macOS, un conteneur n'y a pas accès. Il faut
+  donc ouvrir LUCAS sur `localhost` (ou `127.0.0.1`) pour dicter.
+- La page enchaîne les étapes ; la réponse du modèle suit le chemin habituel du chat.
+  Le texte dicté est ajouté à la saisie et n'est jamais envoyé seul.
+- Micro ouvert, son bouton est jaune et ne s'anime que si une voix arrive : la page
+  mesure le volume sur place, rien de plus n'est envoyé.
+- La page passe par `lucas-core` (`/api/voice`, `/api/voice/transcribe`,
+  `/api/voice/speak`) : mêmes protections que le reste de l'API, mot de passe compris.
+- `lucas-voice` est en lecture seule, sans privilège et sans réseau : il écoute sur une
+  prise Unix du volume `lucas_voice` et ne peut pas appeler l'API de LUCAS. Ses modèles sont inclus dans l'image au moment de la construire, à des
+  révisions fixées. Ni l'audio ni le texte ne sont enregistrés.
+- Une dictée dure 2 minutes au plus ; une longue réponse est lue morceau par morceau.
+  Les blocs de code ne sont pas lus.
+- Français seulement pour l'instant. `WHISPER_MODEL` (`tiny`, `base`, `small`, `medium`)
+  règle le compromis entre justesse et rapidité de la transcription.
+
+Licences des composants : Whisper et faster-whisper (MIT) ; Piper
+([piper1-gpl](https://github.com/OHF-Voice/piper1-gpl), GPL-3.0, programme séparé du
+reste de LUCAS) ; voix `fr_FR-siwis-medium`, entraînée sur le corpus
+[SIWIS](https://datashare.is.ed.ac.uk/handle/10283/2353) (CC BY 4.0).
 
 ## Réponses
 

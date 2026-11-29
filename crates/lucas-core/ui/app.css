@@ -159,6 +159,21 @@ textarea { display: block; width: 100%; min-height: 40px; max-height: 200px; pad
 .select:hover, .select:focus-within { background: var(--soft); color: var(--text); }
 select { appearance: none; max-width: 100%; height: 34px; padding: 0 30px 0 10px; border: 0; background: transparent; font-size: 13px; cursor: pointer; }
 .select .icon { position: absolute; right: 8px; width: 16px; height: 16px; pointer-events: none; }
+.tools { display: flex; flex: none; }
+/* Micro ouvert : jaune. Il ne bouge que lorsqu'une voix arrive (« speaking »). */
+#mic { position: relative; border-radius: 50%; }
+#mic.recording, #mic.recording:hover { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
+#mic .icon { transition: transform .08s linear; }
+#mic.speaking { box-shadow: 0 0 0 calc(2px + var(--level, 0) * 5px) color-mix(in srgb, var(--amber) 28%, transparent); transition: box-shadow .08s linear; }
+#mic.speaking .icon { transform: scale(calc(1 + var(--level, 0) * .25)); }
+#mic::before, #mic::after { content: ''; position: absolute; inset: 0; border: 1.5px solid var(--amber); border-radius: 50%; opacity: 0; pointer-events: none; }
+#mic.speaking::before { animation: mic-wave 1.2s ease-out infinite; }
+#mic.speaking::after { animation: mic-wave 1.2s ease-out .6s infinite; }
+@keyframes mic-wave { from { transform: scale(1); opacity: .7; } to { transform: scale(1.9); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  #mic.speaking::before, #mic.speaking::after { animation: none; }
+  #mic.speaking .icon { transform: none; }
+}
 .send { width: 36px; height: 36px; flex: none; border-radius: 50%; background: var(--amber); color: var(--on-amber); }
 .send:disabled { background: var(--soft); color: var(--muted); }
 .send.stop .icon { width: 22px; height: 22px; }
