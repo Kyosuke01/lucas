@@ -6,9 +6,14 @@ const MODEL_STORE = 'lucas.model';
 
 // Le stockage peut être indisponible (navigation privée) : l'interface reste utilisable.
 function load(key, fallback) {
-  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+  try {
+    const text = vault.holds(key) ? vault.read(key) : localStorage.getItem(key);
+    return JSON.parse(text) ?? fallback;
+  } catch { return fallback; }
 }
 function save(key, value) {
+  // Données chiffrées : le coffre les écrit, ou les laisse intactes s'il est fermé.
+  if (vault.holds(key)) return void vault.write(key, JSON.stringify(value));
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch (error) {
@@ -17,13 +22,22 @@ function save(key, value) {
   }
 }
 
-// Chaque écriture repart du stockage : un autre onglet a pu le modifier.
+// Chaque modification repart de ce qui est enregistré : un autre onglet a pu écrire.
+function amend(key, change) {
+  const apply = (list) => JSON.stringify(change(list));
+  if (vault.holds(key)) return void vault.update(key, (text) => apply(JSON.parse(text) ?? []));
+  save(key, change(load(key, [])));
+}
+
 function persist(conversation) {
-  const stored = load(STORE, []);
-  const index = stored.findIndex((c) => c.id === conversation.id);
-  if (index < 0) stored.unshift(conversation);
-  else stored[index] = conversation;
-  save(STORE, stored);
+  // Figée maintenant : la modification peut être rejouée plus tard.
+  const snapshot = JSON.stringify(conversation);
+  amend(STORE, (stored) => {
+    const index = stored.findIndex((c) => c.id === conversation.id);
+    if (index < 0) stored.unshift(JSON.parse(snapshot));
+    else stored[index] = JSON.parse(snapshot);
+    return stored;
+  });
 }
 
 let conversations = load(STORE, []);
@@ -191,10 +205,11 @@ async function api(path, method, body, signal) {
   const response = await fetch(path, {
     method: method || 'GET',
     signal,
-    headers: body && { 'Content-Type': 'application/json' },
+    headers: { ...vault.headers(), ...(body && { 'Content-Type': 'application/json' }) },
     body: body && JSON.stringify(body),
   });
   if (!response.ok) {
+    if (response.status === 423) vault.expired();
     const error = await response.json().catch(() => ({}));
     throw new Error(error.error || `Erreur ${response.status}`);
   }
@@ -494,17 +509,15 @@ async function checkInstance() {
   }
   if (!id) return;
   const known = load(INSTANCE_STORE, null);
-  if (known === null || known === id) {
-    save(INSTANCE_STORE, id);
-    return;
+  if (known !== null && known !== id) {
+    vault.wipe();
+    conversations = [];
+    groups = [];
+    current = null;
+    save(STORE, conversations);
+    saveGroups();
   }
-  conversations = [];
-  groups = [];
-  current = null;
-  save(STORE, conversations);
-  saveGroups();
   save(INSTANCE_STORE, id);
-  render();
 }
 
 $('add').onsubmit = (event) => {
@@ -555,7 +568,7 @@ $('import').onsubmit = async (event) => {
   try {
     const response = await fetch(`/api/models/import?name=${encodeURIComponent(name)}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
+      headers: { ...vault.headers(), 'Content-Type': 'application/octet-stream' },
       body: file,
     });
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `Erreur ${response.status}`);
@@ -776,8 +789,9 @@ window.addEventListener('focus', refreshModels);
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') drawer(false);
 });
-window.addEventListener('storage', (event) => {
+window.addEventListener('storage', async (event) => {
   if (event.key !== STORE && event.key !== GROUP_STORE) return;
+  if (!(await vault.follow(event.key))) return;
   conversations = load(STORE, []);
   groups = load(GROUP_STORE, []);
   current = conversations.find((c) => c.id === current?.id) || null;
@@ -786,12 +800,17 @@ window.addEventListener('storage', (event) => {
 });
 
 // Les autres scripts de l'interface sont alors chargés.
-window.addEventListener('DOMContentLoaded', () => {
+window.addEventListener('DOMContentLoaded', async () => {
   applyTheme(load(THEME_STORE, 'light dark'));
+  vault.bind();
+  await checkInstance();
+  // Verrouillé : rien n'est lu ni affiché avant le mot de passe.
+  if (!(await vault.start())) return;
+  conversations = load(STORE, []);
+  groups = load(GROUP_STORE, []);
   render();
   resume();
   void refreshModels();
   void refreshSystem();
   void loadSettings();
-  void checkInstance();
 });

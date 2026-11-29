@@ -16,6 +16,7 @@ mod setup;
 mod system;
 mod title;
 mod ui;
+mod vault;
 
 use axum::{
     Json, Router,
@@ -61,6 +62,8 @@ struct App {
     jobs: jobs::Jobs,
     /// Téléchargements en cours.
     pulls: pull::Pulls,
+    /// Chiffrement des données par mot de passe.
+    vault: vault::Vault,
 }
 
 pub fn router(config: Config) -> Router {
@@ -81,11 +84,14 @@ fn build(config: Config) -> (Router, App) {
     if let Some(uploads) = &config.uploads {
         files::clean(uploads);
     }
+    let vault = vault::Vault::open(config.data.clone());
+    let data = |name: &str| config.data.as_ref().map(|d| d.join(name));
     let app = App {
         jobs: jobs::Jobs::default(),
         pulls: pull::Pulls::default(),
-        aliases: aliases::Aliases::load(config.data.as_ref().map(|d| d.join("aliases.json"))),
-        settings: settings::Store::load(config.data.as_ref().map(|d| d.join("settings.json"))),
+        aliases: aliases::Aliases::load(data("aliases.json"), vault.clone()),
+        settings: settings::Store::load(data("settings.json"), vault.clone()),
+        vault,
         config,
         busy: names::Busy::default(),
         // Ollama est local : aucun proxy système ne doit s'interposer.
@@ -106,6 +112,10 @@ fn build(config: Config) -> (Router, App) {
         .route("/api/models/pause", post(pull::pause))
         .route("/api/models/pulls", get(pull::list))
         .route("/api/instance", get(setup::instance))
+        .route("/api/vault", get(vault::status))
+        .route("/api/vault/enable", post(vault::enable))
+        .route("/api/vault/unlock", post(vault::unlock))
+        .route("/api/vault/disable", post(vault::disable))
         .route("/api/models/rename", post(ollama::rename))
         .route(
             "/api/models/import",
@@ -123,6 +133,7 @@ fn build(config: Config) -> (Router, App) {
             "/api/files",
             post(files::upload).layer(DefaultBodyLimit::disable()),
         )
+        .layer(middleware::from_fn_with_state(app.clone(), vault::guard))
         .layer(middleware::from_fn(guard::local_only))
         .with_state(app.clone());
     (router, app)

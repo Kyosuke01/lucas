@@ -82,6 +82,7 @@ async fn serves_the_interface() {
         ("/app.js", "text/javascript", "/api/models"),
         ("/chat.js", "text/javascript", "/api/chat"),
         ("/pulls.js", "text/javascript", "pollPulls"),
+        ("/vault.js", "text/javascript", "AES-GCM"),
         ("/history.js", "text/javascript", "renderHistory"),
         ("/previews.js", "text/javascript", "indexedDB"),
         ("/attachments.js", "text/javascript", "/api/files"),
@@ -133,6 +134,7 @@ async fn every_route_is_guarded() {
         ("GET", "/app.js"),
         ("GET", "/chat.js"),
         ("GET", "/pulls.js"),
+        ("GET", "/vault.js"),
         ("GET", "/history.js"),
         ("GET", "/attachments.js"),
         ("GET", "/markdown.js"),
@@ -148,6 +150,10 @@ async fn every_route_is_guarded() {
         ("POST", "/api/models/pause"),
         ("GET", "/api/models/pulls"),
         ("GET", "/api/instance"),
+        ("GET", "/api/vault"),
+        ("POST", "/api/vault/enable"),
+        ("POST", "/api/vault/unlock"),
+        ("POST", "/api/vault/disable"),
         ("POST", "/api/models/rename"),
         ("POST", "/api/models/import?name=a"),
         ("GET", "/api/settings"),
@@ -1670,4 +1676,172 @@ async fn a_download_that_cannot_be_repaired_shows_the_error() {
     // Rien de réparé : pas de nouvel essai.
     assert_eq!(*calls.lock().unwrap(), 1);
     let _ = std::fs::remove_dir_all(models);
+}
+
+/// Demande avec cette session ; renvoie le statut et le corps.
+async fn with_session(
+    app: &Router,
+    session: &str,
+    method: &str,
+    path: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let mut asked = request(method, path, body);
+    if !session.is_empty() {
+        asked
+            .headers_mut()
+            .insert("x-lucas-session", session.parse().unwrap());
+    }
+    let response = app.clone().oneshot(asked).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+fn on_disk(data: &std::path::Path, name: &str) -> String {
+    String::from_utf8_lossy(&std::fs::read(data.join(name)).unwrap()).into_owned()
+}
+
+#[tokio::test]
+async fn a_password_encrypts_the_data_and_closes_the_api() {
+    let data = temporary_data("vault");
+    let app = app_with(NOWHERE, Some(data.clone()));
+    let settings = json!({ "system_prompt": "consigne privée", "providers": [
+        { "name": "x", "url": "https://exemple.test/v1", "key": "sk-tres-secret" } ] });
+    let (status, _) = with_session(&app, "", "PUT", "/api/settings", settings).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(on_disk(&data, "settings.json").contains("sk-tres-secret"));
+
+    let weak = json!({ "password": "court" });
+    let (status, _) = with_session(&app, "", "POST", "/api/vault/enable", weak).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let password = json!({ "password": "un mot de passe" });
+    let (status, enabled) =
+        with_session(&app, "", "POST", "/api/vault/enable", password.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    let session = enabled["session"].as_str().unwrap().to_string();
+    assert_eq!(session.len(), 64);
+    let key = enabled["key"].as_str().unwrap().to_string();
+    let written = on_disk(&data, "settings.json");
+    assert!(!written.contains("sk-tres-secret") && !written.contains("consigne"));
+
+    // Sans la session, l'API est fermée ; la page et son état restent accessibles.
+    for (method, path) in [
+        ("GET", "/api/settings"),
+        ("PUT", "/api/settings"),
+        ("GET", "/api/models"),
+        ("POST", "/api/chat"),
+        ("GET", "/api/chat/a"),
+        ("POST", "/api/models/pull"),
+        ("POST", "/api/files?name=a"),
+        ("POST", "/api/models/import?name=a"),
+        ("POST", "/api/vault/enable"),
+        ("POST", "/api/vault/disable"),
+    ] {
+        for wrong in ["", "devine"] {
+            let body = password.clone();
+            let (status, _) = with_session(&app, wrong, method, path, body).await;
+            assert_eq!(status, StatusCode::LOCKED, "{method} {path} {wrong}");
+        }
+    }
+    for path in ["/api/health", "/api/instance", "/api/vault"] {
+        let (status, _) = with_session(&app, "", "GET", path, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+    }
+    let (_, state) = with_session(&app, "", "GET", "/api/vault", Value::Null).await;
+    assert_eq!(state["enabled"], true);
+    assert_eq!(state["open"], false);
+    assert_eq!(state["key"], Value::Null);
+    let (status, read) = with_session(&app, &session, "GET", "/api/settings", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read["system_prompt"], "consigne privée");
+    assert_eq!(read["providers"][0]["has_key"], true);
+
+    // Redémarrage : l'ancienne session ne vaut plus rien.
+    let app = app_with(NOWHERE, Some(data.clone()));
+    let (status, _) = with_session(&app, &session, "GET", "/api/settings", Value::Null).await;
+    assert_eq!(status, StatusCode::LOCKED);
+    let bad = json!({ "password": "pas le bon mot" });
+    let (status, refused) = with_session(&app, "", "POST", "/api/vault/unlock", bad).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(refused["session"], Value::Null);
+    let (status, unlocked) =
+        with_session(&app, "", "POST", "/api/vault/unlock", password.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(unlocked["key"], key.as_str());
+    let session = unlocked["session"].as_str().unwrap().to_string();
+    let (_, read) = with_session(&app, &session, "GET", "/api/settings", Value::Null).await;
+    assert_eq!(read["system_prompt"], "consigne privée");
+
+    let (status, disabled) =
+        with_session(&app, &session, "POST", "/api/vault/disable", password).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(disabled["key"], key.as_str());
+    assert!(on_disk(&data, "settings.json").contains("sk-tres-secret"));
+    // Plus de mot de passe : l'API répond, et la clé reste offerte aux navigateurs en retard.
+    let (status, _) = with_session(&app, "", "GET", "/api/settings", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, state) = with_session(&app, "", "GET", "/api/vault", Value::Null).await;
+    assert_eq!(state["enabled"], false);
+    assert_eq!(state["key"], key.as_str());
+    let _ = std::fs::remove_dir_all(data);
+}
+
+#[tokio::test]
+async fn without_a_data_folder_there_is_nothing_to_encrypt() {
+    let app = app_with(NOWHERE, None);
+    let password = json!({ "password": "un mot de passe" });
+    let (status, _) = with_session(&app, "", "POST", "/api/vault/enable", password).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, state) = with_session(&app, "", "GET", "/api/vault", Value::Null).await;
+    assert_eq!(state["available"], false);
+    assert_eq!(state["open"], true);
+}
+
+#[tokio::test]
+async fn what_is_saved_after_activation_stays_encrypted() {
+    let data = temporary_data("vault-writes");
+    let url = fake_ollama().await;
+    let app = app_with(&url, Some(data.clone()));
+    let password = json!({ "password": "éééééééé" });
+    let short = json!({ "password": "ééééééé" });
+    let (status, _) = with_session(&app, "", "POST", "/api/vault/enable", short).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, enabled) = with_session(&app, "", "POST", "/api/vault/enable", password.clone()).await;
+    let session = enabled["session"].as_str().unwrap().to_string();
+
+    let settings = json!({ "system_prompt": "consigne ajoutée", "providers": [] });
+    let (status, _) = with_session(&app, &session, "PUT", "/api/settings", settings).await;
+    assert_eq!(status, StatusCode::OK);
+    let rename = json!({ "model": "a:1b", "name": "Surnom privé" });
+    let (status, _) = with_session(&app, &session, "POST", "/api/models/rename", rename).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!on_disk(&data, "settings.json").contains("consigne"));
+    assert!(!on_disk(&data, "aliases.json").contains("Surnom"));
+
+    // Après un redémarrage, le déverrouillage relit aussi les noms.
+    let app = app_with(&url, Some(data.clone()));
+    let (_, first) = with_session(&app, "", "POST", "/api/vault/unlock", password.clone()).await;
+    let (_, second) = with_session(&app, "", "POST", "/api/vault/unlock", password.clone()).await;
+    assert_ne!(first["session"], second["session"]);
+    let session = first["session"].as_str().unwrap().to_string();
+    let (_, models) = with_session(&app, &session, "GET", "/api/models", Value::Null).await;
+    assert!(models.to_string().contains("Surnom privé"), "{models}");
+
+    // Retirer puis remettre : les anciennes sessions ne valent plus rien.
+    with_session(
+        &app,
+        &session,
+        "POST",
+        "/api/vault/disable",
+        password.clone(),
+    )
+    .await;
+    with_session(&app, "", "POST", "/api/vault/enable", password).await;
+    let (status, _) = with_session(&app, &session, "GET", "/api/settings", Value::Null).await;
+    assert_eq!(status, StatusCode::LOCKED);
+    let _ = std::fs::remove_dir_all(data);
 }

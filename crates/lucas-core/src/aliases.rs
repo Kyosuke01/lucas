@@ -1,33 +1,46 @@
 //! Noms d'affichage des modèles. Le modèle garde son nom dans Ollama : seul
 //! LUCAS l'appelle autrement.
 
-use crate::names::canonical;
+use crate::{names::canonical, vault::Vault};
 use std::{
     collections::BTreeMap,
-    fs, io,
-    path::{Path, PathBuf},
+    io,
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 #[derive(Clone, Default)]
 pub struct Aliases {
     file: Option<PathBuf>,
+    vault: Vault,
     /// Nom du modèle (forme comparable) vers nom d'affichage.
     names: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl Aliases {
     /// Sans fichier, les noms ne sont gardés qu'en mémoire.
-    pub fn load(file: Option<PathBuf>) -> Self {
-        let names = file
-            .as_deref()
-            .and_then(|path| fs::read(path).ok())
+    pub fn load(file: Option<PathBuf>, vault: Vault) -> Self {
+        let aliases = Self {
+            file,
+            vault,
+            names: Arc::default(),
+        };
+        aliases.reload();
+        aliases
+    }
+
+    /// Relit le fichier. Verrouillé, il attend le mot de passe.
+    pub fn reload(&self) {
+        let Some(file) = self.file.as_deref().filter(|_| !self.vault.is_locked()) else {
+            return;
+        };
+        let names = self
+            .vault
+            .read(file)
+            .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        Self {
-            file,
-            names: Arc::new(Mutex::new(names)),
-        }
+        *self.lock() = names;
     }
 
     pub fn get(&self, model: &str) -> Option<String> {
@@ -44,7 +57,7 @@ impl Aliases {
         };
         if updated != *names {
             if let Some(path) = &self.file {
-                write(path, &updated)?;
+                self.vault.write(path, &serde_json::to_vec(&updated)?)?;
             }
             *names = updated;
         }
@@ -54,11 +67,4 @@ impl Aliases {
     fn lock(&self) -> MutexGuard<'_, BTreeMap<String, String>> {
         self.names.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// Écrit à côté puis remplace, pour ne jamais laisser un fichier tronqué.
-fn write(path: &Path, names: &BTreeMap<String, String>) -> io::Result<()> {
-    let temporary = path.with_extension("tmp");
-    fs::write(&temporary, serde_json::to_vec(names)?)?;
-    fs::rename(temporary, path)
 }
