@@ -36,6 +36,11 @@ Docker, indiquer le dossier des modèles avec `LUCAS_OLLAMA_MODELS` (par exemple
 `~/.ollama/models`). Fermer la page ne l'arrête pas : le téléchargement continue, et la
 page le retrouve au rechargement. La pause garde les fichiers pour une reprise.
 
+Si des morceaux d'un fichier partiel manquent, Ollama échoue à chaque reprise
+(« remove … partial-0: no such file or directory »). LUCAS efface alors les partiels de ce
+fichier et relance le téléchargement une fois. Les partiels d'un même fichier sont toujours
+supprimés ensemble.
+
 ## Premier démarrage
 
 LUCAS télécharge lui-même le modèle par défaut (`OLLAMA_DEFAULT_MODEL`) s'il manque. Le

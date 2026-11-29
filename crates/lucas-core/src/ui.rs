@@ -17,6 +17,10 @@ pub fn routes() -> Router<App> {
             asset("text/javascript", include_str!("../ui/app.js")),
         )
         .route(
+            "/pulls.js",
+            asset("text/javascript", include_str!("../ui/pulls.js")),
+        )
+        .route(
             "/markdown.js",
             asset("text/javascript", include_str!("../ui/markdown.js")),
         )
