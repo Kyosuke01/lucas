@@ -53,8 +53,9 @@ class BoundedTest(unittest.TestCase):
                 read.append(index)
                 yield b"abc"
 
+        endless = chunks()
         with self.assertRaisesRegex(voice.Refused, "trop long"):
-            voice.bounded(chunks(), limit=4)
+            voice.bounded(endless, limit=4)
         self.assertEqual(read, [0, 1])
 
 
@@ -86,7 +87,7 @@ class ServerTest(unittest.TestCase):
         return answer[0], json.loads(answer[2])["error"]
 
     def test_the_core_account_may_connect(self):
-        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o666)
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o660)
 
     def test_health(self):
         status, _, body = self.call("GET", "/health")
