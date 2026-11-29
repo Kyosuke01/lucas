@@ -54,6 +54,7 @@ function page({ available = true, microphone = true, heard = 'bonjour' } = {}) {
       return { fftSize: 0, getFloatTimeDomainData(samples) { sound.size = samples.length; samples.fill(sound.volume); } };
     }
     async decodeAudioData(data) { return data; }
+    createGain() { return { gain: { set value(v) { seen.volume = v; } }, connect() {} }; }
     createBufferSource() {
       const source = {
         connect() {},
@@ -69,6 +70,12 @@ function page({ available = true, microphone = true, heard = 'bonjour' } = {}) {
     $,
     current: null,
     MediaRecorder: microphone ? MediaRecorder : undefined,
+    voicePrefs: {
+      get: () => ({ language: 'fr', voice: 'siwis', volume: 0.5 }),
+      constraints: () => ({ audio: true }),
+    },
+    wake: { refresh: () => {} },
+    converse: { start: (usable) => { seen.immersive = usable; } },
     performance: { now: () => sound.now },
     requestAnimationFrame: (run) => { sound.frame = run; return 7; },
     cancelAnimationFrame: (id) => { if (id === 7) sound.frame = null; },
@@ -165,7 +172,7 @@ test('la dictée s\'ajoute à la saisie sans l\'envoyer', async () => {
   assert.equal($('mic').attributes['aria-pressed'], 'false');
   assert.equal($('mic').disabled, false);
   const [upload] = seen.uploads;
-  assert.equal(upload.url, '/api/voice/transcribe');
+  assert.equal(upload.url, '/api/voice/transcribe?language=fr');
   assert.equal(upload.method, 'POST');
   assert.equal(upload.headers['X-Lucas-Session'], 'jeton');
   assert.equal(upload.headers['Content-Type'], 'application/octet-stream');
@@ -375,4 +382,9 @@ test('dicter coupe la lecture, et un échec de synthèse se voit', async () => {
   await run('voice.listen("Salut.")');
   assert.deepEqual(seen.notices, ['Le service vocal ne répond pas.']);
   assert.equal(run('voice.button("Salut.")').label, 'Écouter');
+});
+
+test('les émojis ne sont pas lus', () => {
+  const { run } = page();
+  assert.equal(run('voice.speakable("Salut 👋 toi ❤️ !")').replace(/\s+/g, ' '), 'Salut toi !');
 });

@@ -31,6 +31,7 @@
     <symbol id="i-mark" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle class="core" cx="12" cy="12" r="3.5"/></symbol>
     <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
     <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></symbol>
+    <symbol id="i-wave" viewBox="0 0 24 24"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3zM12 15v5"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
@@ -73,6 +74,7 @@
           <div class="tools">
             <button type="button" class="ghost" id="attach" aria-label="Joindre un fichier" title="Joindre un fichier"><svg class="icon" aria-hidden="true"><use href="#i-clip"/></svg></button>
             <button type="button" class="ghost" id="mic" aria-label="Dicter" aria-pressed="false" title="Dicter" hidden><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
+            <button type="button" class="ghost" id="immerse" aria-label="Parler avec LUCAS" title="Parler avec LUCAS" hidden><svg class="icon" aria-hidden="true"><use href="#i-wave"/></svg></button>
           </div>
           <input id="files" type="file" multiple hidden aria-label="Fichiers à joindre">
           <label class="select">
@@ -123,6 +125,7 @@
         <div class="tabs" role="tablist" aria-label="Rubriques">
           <button type="button" role="tab" data-panel="tab-assistant" aria-selected="true">Assistant</button>
           <button type="button" role="tab" data-panel="tab-api" aria-selected="false">API</button>
+          <button type="button" role="tab" id="tab-voice-button" data-panel="tab-voice" aria-selected="false" hidden>Voix</button>
           <button type="button" role="tab" data-panel="tab-system" aria-selected="false">Système</button>
         </div>
 
@@ -163,6 +166,34 @@
             <span id="saved" class="muted" role="status"></span>
           </div>
         </form>
+
+        <div id="tab-voice" role="tabpanel" hidden>
+          <label class="field">Langue
+            <select id="voice-language" class="box"></select>
+          </label>
+          <label class="field">Voix
+            <select id="voice-name" class="box"></select>
+          </label>
+          <label class="field">Micro
+            <select id="voice-mic" class="box"></select>
+          </label>
+          <label class="field">Volume
+            <input id="voice-volume" type="range" min="0" max="100" step="5">
+          </label>
+          <button type="button" class="secondary" id="voice-try">Essayer la voix</button>
+          <h2>Conversation</h2>
+          <label class="check"><input id="voice-hesitate" type="checkbox"><span>Hésiter à voix haute pendant qu'il réfléchit (« Hmm… »)</span></label>
+          <h2>Appeler LUCAS</h2>
+          <label class="check"><input id="voice-clap" type="checkbox"><span>Taper deux fois dans les mains</span></label>
+          <label class="check"><input id="voice-call" type="checkbox"><span>Dire « Dis Lucas »</span></label>
+          <p class="hint muted">Ouvre la conversation vocale sans clic. Le micro reste alors ouvert tant que cette page est visible (un point jaune le signale) ; rien ne quitte la machine ni n'est gardé.</p>
+          <h2>Mot d'activation</h2>
+          <label class="check"><input id="voice-wake" type="checkbox"><span>Ne répondre qu'aux phrases commençant par « Lucas »</span></label>
+          <p class="hint muted">Dans la conversation vocale seulement : hors d'elle, le micro est fermé.</p>
+          <h2>Commandes autorisées</h2>
+          <div id="voice-commands"></div>
+          <p class="hint muted">Dites la phrase seule. Elles n'agissent que dans LUCAS.</p>
+        </div>
 
         <div id="tab-system" role="tabpanel" hidden>
           <dl id="system" class="card"></dl>
@@ -224,6 +255,15 @@
     </form>
   </dialog>
 
+  <div id="immersive" role="dialog" aria-modal="true" aria-label="Conversation avec LUCAS" hidden>
+    <button type="button" class="ghost" id="immersive-close" aria-label="Quitter la conversation vocale" title="Quitter (Échap)"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    <div class="stage">
+      <span class="halo" aria-hidden="true"></span><span class="halo late" aria-hidden="true"></span><span class="halo glow" aria-hidden="true"></span>
+      <button type="button" id="immersive-logo" aria-label="Interrompre LUCAS, ou terminer sa phrase"></button>
+    </div>
+    <p id="immersive-hint" class="muted" role="status"></p>
+    <p id="immersive-status" class="sr" role="status"></p>
+  </div>
   <script src="/companion.js"></script>
   <script src="/markdown.js"></script>
   <script src="/vault.js"></script>
@@ -233,6 +273,10 @@
   <script src="/history.js"></script>
   <script src="/chat.js"></script>
   <script src="/attachments.js"></script>
+  <script src="/voiceprefs.js"></script>
+  <script src="/commands.js"></script>
   <script src="/voice.js"></script>
+  <script src="/converse.js"></script>
+  <script src="/wake.js"></script>
 </body>
 </html>

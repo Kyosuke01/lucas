@@ -20,7 +20,9 @@ un modèle « vision » (par exemple `qwen2.5vl:3b`). Le premier démarrage tél
 Arrêter : `docker compose down`. Mettre à jour : `docker compose up -d --build`.
 
 Le micro à côté de la saisie dicte un message, à relire avant de l'envoyer ; « Écouter »,
-sous une réponse, la lit à voix haute. Tout est fait sur votre machine (français). La
+sous une réponse, la lit à voix haute. Le bouton en forme d'onde ouvre une conversation
+à la voix où il ne reste que le logo (Échap pour sortir). Tout est fait sur votre machine
+(français ou anglais, réglages dans Réglages → Voix). La
 première construction télécharge aussi les modèles de voix (environ 1 Go de plus).
 
 LUCAS n'a pas d'authentification : il n'est accessible que depuis votre machine.

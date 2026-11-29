@@ -339,7 +339,8 @@ async function summarize(id, model, message) {
 
 // ── Envoi et commandes ───────────────────────────────────────────────────────
 
-function send(text, files = []) {
+// `note` : consigne pour cette réponse seulement, absente de la discussion.
+function send(text, files = [], note = '') {
   const model = $('model').value;
   if (!current) {
     const title = (text || files[0].name).slice(0, 60);
@@ -350,7 +351,9 @@ function send(text, files = []) {
   const message = { role: 'user', content: text };
   if (files.length) message.files = files;
   current.messages.push(message);
-  request(current, 'assistant', model, contextFor(current.messages));
+  const history = contextFor(current.messages);
+  if (note) history.unshift({ role: 'system', content: note });
+  request(current, 'assistant', model, history);
 }
 
 const COMMANDS = [

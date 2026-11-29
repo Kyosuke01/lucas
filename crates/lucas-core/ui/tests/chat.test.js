@@ -407,3 +407,19 @@ test('modifier un message pendant le changement rend l\'ancien modèle', () => {
   assert.equal(conversation.model, 'a');
   assert.deepEqual(asked, ['a']);
 });
+
+test('la consigne d\'une réponse parlée n\'entre pas dans la discussion', () => {
+  const { context, run } = page();
+  const asked = [];
+  context.$ = () => ({ value: 'm', classList: { add() {} } });
+  context.current = null;
+  run('globalThis.request = (conversation, role, model, history) => asked.push(history)');
+  context.asked = asked;
+  run('send("salut", [], "sois bref")');
+  run('send("encore")');
+  const plain = JSON.parse(JSON.stringify(asked));
+  assert.deepEqual(plain[0][0], { role: 'system', content: 'sois bref' });
+  assert.equal(plain[0][1].content, 'salut');
+  assert.equal(plain[1].some((m) => m.role === 'system'), false);
+  assert.equal(context.conversations[0].messages.length, 2);
+});
