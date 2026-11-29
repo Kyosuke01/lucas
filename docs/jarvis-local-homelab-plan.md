@@ -9,7 +9,7 @@ Exemples d'usage visés :
 - « Éteins les lumières de la cuisine. »
 - « Active le mode nuit. »
 
-Le statut de chaque phase est dans [avancement.md](avancement.md).
+Le statut de chaque phase est dans [avancement.html](avancement.html).
 
 ## Principes
 
@@ -67,7 +67,7 @@ Sections prévues dans les réglages :
 
 ## Phases
 
-Le détail de l'avancement est dans [avancement.md](avancement.md).
+Le détail de l'avancement est dans [avancement.html](avancement.html).
 
 1. **Base locale minimale** : chat local, gestion des modèles, Docker Compose. Fait.
 2. **Voix** : transcription, synthèse, orchestrateur, commandes locales autorisées. À faire.
