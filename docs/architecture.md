@@ -27,8 +27,9 @@ bouton « Écouter »  ──► lucas-core ──► lucas-voice (Piper)   ─�
 
 - Le micro est celui du navigateur : sur macOS, un conteneur n'y a pas accès. Il faut
   donc ouvrir LUCAS sur `localhost` (ou `127.0.0.1`) pour dicter.
-- La page enchaîne les étapes ; la réponse du modèle suit le chemin habituel du chat.
-  Le texte dicté est ajouté à la saisie et n'est jamais envoyé seul.
+- La page enchaîne les étapes (pas d'orchestrateur à part : lui n'aurait pas le micro) ;
+  la réponse du modèle suit le chemin habituel du chat. Un texte dicté est ajouté à la
+  saisie et n'est jamais envoyé seul.
 - Micro ouvert, son bouton est jaune et ne s'anime que si une voix arrive : la page
   mesure le volume sur place, rien de plus n'est envoyé.
 - La page passe par `lucas-core` (`/api/voice`, `/api/voice/transcribe`,
@@ -38,13 +39,52 @@ bouton « Écouter »  ──► lucas-core ──► lucas-voice (Piper)   ─�
   révisions fixées. Ni l'audio ni le texte ne sont enregistrés.
 - Une dictée dure 2 minutes au plus ; une longue réponse est lue morceau par morceau.
   Les blocs de code ne sont pas lus.
-- Français seulement pour l'instant. `WHISPER_MODEL` (`tiny`, `base`, `small`, `medium`)
+- Français et anglais. Voix « Claire » par défaut ([Supertonic 3](https://huggingface.co/Supertone/supertonic-3),
+  style F1, naturelle) ; Siwis, Pierre et Alba (Piper) plus légères. `WHISPER_MODEL` (`tiny`, `base`, `small`, `medium`)
   règle le compromis entre justesse et rapidité de la transcription.
+
+### Conversation vocale
+
+Le bouton en forme d'onde ne laisse à l'écran que le logo. LUCAS écoute en continu,
+envoie la phrase après 0,8 s de silence et lit la réponse pendant qu'elle s'écrit (dès la
+première virgule d'une longue phrase). Il demande au modèle des réponses courtes, par une
+consigne absente de la discussion. Si la réponse tarde, il hésite à voix haute (« Hmm… »,
+puis « Voyons voir… » ; refusable) ; ces sons ne sont pas écrits dans la discussion.
+
+On peut le couper en parlant : il se tait aussitôt pour écouter, transcrit, puis remplace
+sa réponse par la nouvelle demande. « Stop » ou « attends » le font seulement taire, comme
+un clic sur le logo (ou la barre d'espace). Pour ne pas se couper lui-même, il compte sur
+l'annulation d'écho du navigateur, retire les mots qui reprennent les siens et, quand il
+s'est entendu, exige ensuite un son plus fort ; un casque rend la chose sûre. Échap, la
+croix ou le masquage de l'onglet ferment le micro.
+Tout ce qui est envoyé au modèle est écrit dans la discussion ; avec une API externe,
+l'écran le rappelle.
+
+- **Appel** (facultatif, refusé par défaut) : deux claquements de mains ou « Dis Lucas »
+  ouvrent la conversation depuis la page, avec la demande dite à la suite. Le micro reste
+  ouvert tant que la page est visible, un point jaune le signale. Les claquements sont
+  reconnus par la page ; pour « Dis Lucas », chaque prise de parole est transcrite par
+  `lucas-voice` (avec un indice pour reconnaître l'appel dit seul) puis oubliée. Réveillé,
+  LUCAS répond « Oui ? ». Page masquée ou fermée, rien n'écoute.
+- **Mot d'activation** (facultatif) : seules les phrases commençant par « Lucas » sont
+  prises en compte. C'est un filtre sur le texte transcrit, actif dans la conversation
+  vocale seulement ; hors d'elle, le micro est fermé.
+- **Commandes** : nouvelle conversation, résumer, répéter, heure, date, éteindre (« éteins-toi », « arrête-toi », « au
+  revoir »… : tout se coupe sans un mot). Liste
+  fermée, phrase exacte, chacune refusable. Elles n'agissent que dans LUCAS : les actions
+  sur la machine relèvent de la phase 3.
+- **Réglages** (Réglages → Voix) : langue, voix, micro, volume. Gardés par le navigateur,
+  non chiffrés.
 
 Licences des composants : Whisper et faster-whisper (MIT) ; Piper
 ([piper1-gpl](https://github.com/OHF-Voice/piper1-gpl), GPL-3.0, programme séparé du
-reste de LUCAS) ; voix `fr_FR-siwis-medium`, entraînée sur le corpus
-[SIWIS](https://datashare.is.ed.ac.uk/handle/10283/2353) (CC BY 4.0).
+reste de LUCAS) ; voix `fr_FR-siwis-medium`, corpus
+[SIWIS](https://datashare.is.ed.ac.uk/handle/10283/2353) (CC BY 4.0) ;
+`fr_FR-upmc-medium`, corpus [UPMC](https://github.com/marytts/upmc-pierre-data)
+(CC BY-SA 4.0) ; `en_GB-alba-medium`, corpus
+[Alba](https://datashare.ed.ac.uk/handle/10283/3270) (CC BY 4.0). Supertonic 3 : code MIT, modèle
+[OpenRAIL-M](https://huggingface.co/Supertone/supertonic-3/blob/main/LICENSE), qui
+interdit certains usages ; le projet n'est plus maintenu depuis septembre 2026.
 
 ## Réponses
 

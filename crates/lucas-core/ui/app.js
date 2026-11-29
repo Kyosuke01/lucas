@@ -663,8 +663,11 @@ for (const list of document.querySelectorAll('[role=tablist]')) {
         other.setAttribute('aria-selected', String(other === tab));
         $(other.dataset.panel).hidden = other !== tab;
       }
-      // « Enregistrer » ne concerne pas l'onglet Système.
-      if (list.closest('#settings')) $('preferences').hidden = tab.dataset.panel === 'tab-system';
+      // « Enregistrer » ne concerne ni la voix (gardée aussitôt) ni le système.
+      if (list.closest('#settings')) {
+        $('preferences').hidden = ['tab-system', 'tab-voice'].includes(tab.dataset.panel);
+      }
+      if (tab.dataset.panel === 'tab-voice') voicePrefs.paint();
       notice('');
     };
   }

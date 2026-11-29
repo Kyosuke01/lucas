@@ -5,7 +5,7 @@ use crate::{App, ollama::Failure};
 use axum::{
     Json,
     body::{Body, Bytes},
-    extract::State,
+    extract::{Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -17,6 +17,9 @@ use std::{path::Path, time::Duration};
 pub const AUDIO_LIMIT: usize = 10 * 1024 * 1024;
 /// Texte lu d'une traite, au plus ; la page découpe les réponses plus longues.
 const MAX_TEXT: usize = 5000;
+/// Langues et voix proposées (les mêmes que celles du service).
+const LANGUAGES: [&str; 2] = ["fr", "en"];
+const VOICES: [&str; 5] = ["claire", "claire-en", "siwis", "pierre", "alba"];
 /// La première dictée peut attendre la fin d'une autre.
 const PATIENCE: Duration = Duration::from_secs(3 * 60);
 
@@ -77,12 +80,36 @@ async fn forward(
     Err(Failure(StatusCode::BAD_REQUEST, message.into()))
 }
 
-pub async fn transcribe(State(app): State<App>, audio: Bytes) -> Result<Json<Value>, Failure> {
+/// Valeur d'une liste fermée ; la première si rien n'est demandé.
+fn choice(asked: Option<&str>, known: &[&'static str]) -> Result<&'static str, Failure> {
+    let asked = asked.unwrap_or(known[0]);
+    known.iter().find(|k| **k == asked).copied().ok_or_else(|| {
+        let message = "Réglage de la voix inconnu.";
+        Failure(StatusCode::BAD_REQUEST, message.into())
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Heard {
+    language: Option<String>,
+    /// On attend l'appel « Dis Lucas » : un indice aide à le reconnaître.
+    #[serde(default)]
+    call: bool,
+}
+
+pub async fn transcribe(
+    State(app): State<App>,
+    Query(Heard { language, call }): Query<Heard>,
+    audio: Bytes,
+) -> Result<Json<Value>, Failure> {
+    let language = choice(language.as_deref(), &LANGUAGES)?;
     if audio.is_empty() {
         let message = "Enregistrement vide.";
         return Err(Failure(StatusCode::BAD_REQUEST, message.into()));
     }
-    let response = forward(&app, "/transcribe", "application/octet-stream", audio).await?;
+    let hint = if call { "&call=1" } else { "" };
+    let path = format!("/transcribe?language={language}{hint}");
+    let response = forward(&app, &path, "application/octet-stream", audio).await?;
     let answer = response.json::<Value>().await.map_err(|_| silent())?;
     let text = answer["text"].as_str().ok_or_else(silent)?;
     Ok(Json(json!({ "text": text })))
@@ -91,11 +118,12 @@ pub async fn transcribe(State(app): State<App>, audio: Bytes) -> Result<Json<Val
 #[derive(Deserialize)]
 pub struct Speech {
     text: String,
+    voice: Option<String>,
 }
 
 pub async fn speak(
     State(app): State<App>,
-    Json(Speech { text }): Json<Speech>,
+    Json(Speech { text, voice }): Json<Speech>,
 ) -> Result<Response, Failure> {
     let invalid = |message: &str| Failure(StatusCode::BAD_REQUEST, message.into());
     let text = text.trim();
@@ -105,7 +133,8 @@ pub async fn speak(
     if text.chars().count() > MAX_TEXT {
         return Err(invalid("Texte trop long."));
     }
-    let body = json!({ "text": text }).to_string();
+    let voice = choice(voice.as_deref(), &VOICES)?;
+    let body = json!({ "text": text, "voice": voice }).to_string();
     let response = forward(&app, "/speak", "application/json", body).await?;
     let audio = Body::from_stream(response.bytes_stream());
     Ok(([(header::CONTENT_TYPE, "audio/wav")], audio).into_response())

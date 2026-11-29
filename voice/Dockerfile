@@ -19,6 +19,8 @@ RUN groupadd --system --gid 10002 lucas \
     && mkdir /voice && chown 10002:10002 /voice
 COPY --from=models /models /models
 COPY server.py smoke.py ./
+# Peu de fils pour la synthèse : le modèle de discussion occupe les autres cœurs.
+ENV SUPERTONIC_INTRA_OP_THREADS=6 SUPERTONIC_INTER_OP_THREADS=1
 ENV HF_HUB_OFFLINE=1 PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER lucas
 CMD ["python", "server.py"]

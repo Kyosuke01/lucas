@@ -70,7 +70,7 @@ Sections prévues dans les réglages :
 Le détail de l'avancement est dans [avancement.html](avancement.html).
 
 1. **Base locale minimale** : chat local, gestion des modèles, Docker Compose. Fait.
-2. **Voix** : transcription, synthèse, orchestrateur, commandes locales autorisées. En cours.
+2. **Voix** : transcription, synthèse, enchaînement dans la page, commandes autorisées. Fait.
 3. **Actions locales** : registre autorisé, permissions, routines par profil (travail, stream, multimédia, maison). À faire.
 4. **Services locaux** : architecture Compose découpée, API de réglages, permissions par appareil, appareils connectés sur autorisation. À faire.
 

@@ -13,12 +13,35 @@ import threading
 import wave
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qsl, urlsplit
 
 # Une dictée de quelques minutes tient largement dedans.
 MAX_AUDIO = 10 * 1024 * 1024
 MAX_TEXT = 5000
 MAX_SECONDS = 5 * 60
+# Demandes en cours ou en attente, au plus : chacune occupe un fil d'exécution.
+MAX_WAITING = 8
 SAMPLE_RATE = 16_000
+LANGUAGES = ("fr", "en")
+# Indice donné à Whisper quand on attend l'appel : dit seul, « Dis Lucas » est sinon
+# écrit « Deluca » ou « Dinuk ».
+CALLS = {"fr": "Dis Lucas", "en": "Hey Lucas"}
+# Voix naturelles (Supertonic) : (style, langue). La première sert par défaut.
+NATURAL = {"claire": ("F1", "fr"), "claire-en": ("F1", "en")}
+# Voix légères (Piper) : (fichier, locuteur du fichier).
+VOICES = {"siwis": ("siwis", None), "pierre": ("upmc", 1), "alba": ("alba", None)}
+DEFAULT_VOICE = "claire"
+# Plus d'étapes : plus naturel et plus lent (5 : environ 0,6 s pour une phrase courte).
+STEPS = 5
+# Les hésitations ne changent jamais : préparées au démarrage, en meilleure qualité,
+# elles partent aussitôt. Mêmes textes que dans l'interface (converse.js).
+PREPARED_STEPS = 16
+PREPARED = {
+    "claire": [
+        "Hmm, alors…", "Euh… voyons…", "Alors, attends…",
+        "Laisse-moi réfléchir…", "Je réfléchis à la question…", "Oui ?",
+    ],
+}
 
 
 class Refused(Exception):
@@ -67,45 +90,91 @@ def decode(audio):
 
 
 class Engine:
-    """Les deux modèles, chargés une fois. Un calcul à la fois par modèle."""
+    """Whisper et la voix naturelle chargés au départ, les voix légères au premier
+    usage. Un calcul à la fois."""
 
-    def __init__(self, whisper_dir, voice_file, language):
+    def __init__(self, whisper_dir, voices_dir):
         # Importés ici : les tests du serveur n'ont pas besoin des modèles.
         import onnxruntime
         from faster_whisper import WhisperModel
-        from piper import PiperVoice
+        from piper import PiperVoice, SynthesisConfig
+        from supertonic import TTS
 
         # Aucun réseau de toute façon ; autant ne rien tenter d'envoyer.
         onnxruntime.disable_telemetry_events()
-
-        self.language = language
         self.whisper = WhisperModel(whisper_dir, device="cpu", compute_type="int8")
-        self.voice = PiperVoice.load(voice_file)
+        self.load = lambda file: PiperVoice.load(os.path.join(voices_dir, f"{file}.onnx"))
+        self.settings = SynthesisConfig
+        self.voices = {}
         self.listening = threading.Lock()
         self.speaking = threading.Lock()
+        self.natural = TTS(
+            model_dir=os.path.join(voices_dir, "supertonic"), auto_download=False
+        )
+        self.styles = {
+            style: self.natural.get_voice_style(voice_name=style)
+            for style, _ in NATURAL.values()
+        }
+        self.prepared = {
+            (name, text): self.render(text, name, PREPARED_STEPS)
+            for name, texts in PREPARED.items()
+            for text in texts
+        }
 
-    def transcribe(self, audio):
+    def voice(self, file):
+        if file not in self.voices:
+            self.voices[file] = self.load(file)
+        return self.voices[file]
+
+    def transcribe(self, audio, language, call=False):
         with self.listening:
             samples = decode(audio)
             if not len(samples):
                 return ""
             # Le filtre de voix évite que Whisper invente du texte sur un silence.
             segments, _ = self.whisper.transcribe(
-                samples, language=self.language, vad_filter=True
+                samples,
+                language=language,
+                vad_filter=True,
+                hotwords=CALLS[language] if call else None,
             )
             return " ".join(segment.text.strip() for segment in segments).strip()
 
-    def speak(self, text):
+    def speak(self, text, name):
+        ready = self.prepared.get((name, text))
+        if ready:
+            return ready
+        with self.speaking:
+            return self.render(text, name, STEPS)
+
+    def render(self, text, name, steps):
         output = io.BytesIO()
-        with self.speaking, wave.open(output, "wb") as wav:
-            self.voice.synthesize_wav(text, wav)
+        with wave.open(output, "wb") as wav:
+            if name in NATURAL:
+                self.write_natural(wav, text, name, steps)
+            else:
+                file, speaker = VOICES[name]
+                settings = None if speaker is None else self.settings(speaker_id=speaker)
+                self.voice(file).synthesize_wav(text, wav, syn_config=settings)
         return output.getvalue()
+
+    def write_natural(self, wav, text, name, steps):
+        style, language = NATURAL[name]
+        samples, _ = self.natural.synthesize(
+            text, voice_style=self.styles[style], lang=language, total_steps=steps
+        )
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(self.natural.sample_rate)
+        # Échantillons entre -1 et 1, en entiers de 16 bits.
+        wav.writeframes((samples.reshape(-1).clip(-1, 1) * 32767).astype("<i2").tobytes())
 
 
 class Handler(BaseHTTPRequestHandler):
     # Un client muet ne garde pas un fil d'exécution pour toujours.
     timeout = 60
     engine = None
+    places = None
 
     def do_GET(self):
         if self.path == "/health":
@@ -114,13 +183,15 @@ class Handler(BaseHTTPRequestHandler):
             self.fail(HTTPStatus.NOT_FOUND, "Adresse inconnue.")
 
     def do_POST(self):
+        address = urlsplit(self.path)
         routes = {
             "/transcribe": (MAX_AUDIO, self.transcribe),
             "/speak": (MAX_TEXT * 8, self.speak),
         }
-        if self.path not in routes:
+        if address.path not in routes:
             return self.fail(HTTPStatus.NOT_FOUND, "Adresse inconnue.")
-        limit, run = routes[self.path]
+        self.query = dict(parse_qsl(address.query))
+        limit, run = routes[address.path]
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
@@ -129,27 +200,41 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(HTTPStatus.BAD_REQUEST, "Demande vide.")
         if length > limit:
             return self.fail(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Demande trop longue.")
+        body = self.rfile.read(length)
+        # Au-delà, refuser : une file sans fin épuiserait les fils d'exécution.
+        if not self.places.acquire(blocking=False):
+            return self.fail(HTTPStatus.SERVICE_UNAVAILABLE, "La voix est occupée.")
         try:
-            run(self.rfile.read(length))
+            run(body)
         except Refused as refusal:
             self.fail(HTTPStatus.BAD_REQUEST, str(refusal))
         except Exception as error:  # le détail reste dans le journal du service
             print(f"Échec de {self.path} : {type(error).__name__}", file=sys.stderr)
             self.fail(HTTPStatus.INTERNAL_SERVER_ERROR, "La voix a échoué.")
+        finally:
+            self.places.release()
 
     def transcribe(self, body):
-        self.answer({"text": self.engine.transcribe(body)})
+        language = self.query.get("language", "fr")
+        if language not in LANGUAGES:
+            raise Refused("Langue inconnue.")
+        call = self.query.get("call") == "1"
+        self.answer({"text": self.engine.transcribe(body, language, call)})
 
     def speak(self, body):
         try:
-            text = json.loads(body)["text"].strip()
+            request = json.loads(body)
+            text = request["text"].strip()
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise Refused("Texte illisible.") from error
         if not text:
             raise Refused("Rien à lire.")
         if len(text) > MAX_TEXT:
             raise Refused("Texte trop long.")
-        self.send(HTTPStatus.OK, "audio/wav", self.engine.speak(text))
+        name = request.get("voice", DEFAULT_VOICE)
+        if not isinstance(name, str) or name not in {**NATURAL, **VOICES}:
+            raise Refused("Voix inconnue.")
+        self.send(HTTPStatus.OK, "audio/wav", self.engine.speak(text, name))
 
     def answer(self, value, status=HTTPStatus.OK):
         self.send(status, "application/json", json.dumps(value).encode())
@@ -170,13 +255,16 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
+    # Cinq par défaut : quelques demandes arrivant ensemble seraient refusées à l'entrée.
+    request_queue_size = 64
 
 
 def server(engine, path):
     # La prise laissée par l'arrêt précédent empêcherait d'écouter.
     if os.path.exists(path):
         os.unlink(path)
-    handler = type("Bound", (Handler,), {"engine": engine})
+    places = threading.BoundedSemaphore(MAX_WAITING)
+    handler = type("Bound", (Handler,), {"engine": engine, "places": places})
     bound = Server(path, handler)
     # lucas-core tourne sous un autre compte : il y accède par le groupe partagé.
     os.chmod(path, 0o660)
@@ -186,8 +274,7 @@ def server(engine, path):
 def main():
     engine = Engine(
         os.environ.get("LUCAS_WHISPER_DIR", "/models/whisper"),
-        os.environ.get("LUCAS_PIPER_VOICE", "/models/voice.onnx"),
-        os.environ.get("LUCAS_VOICE_LANGUAGE", "fr"),
+        os.environ.get("LUCAS_VOICES_DIR", "/models"),
     )
     path = os.environ.get("LUCAS_VOICE_SOCKET", "/voice/voice.sock")
     listening = server(engine, path)
