@@ -1,5 +1,5 @@
 # Contexte de build : ce dossier.
-FROM python:3.13-slim-trixie AS base
+FROM python:3.15-slim-trixie AS base
 WORKDIR /app
 COPY requirements.txt ./
 # Versions et empreintes imposées ; paquets déjà construits seulement, aucun script exécuté.
