@@ -47,8 +47,15 @@ pub async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response,
         .ok()
         .and_then(|body| body["error"].as_str().map(str::to_string))
         .unwrap_or_else(|| format!("Ollama a répondu {status}"));
+    // Tué par le système : presque toujours faute de mémoire.
+    if message.contains("signal: killed") {
+        return Err(Failure(status, OUT_OF_MEMORY.into()));
+    }
     Err(Failure(status, message))
 }
+
+const OUT_OF_MEMORY: &str = "Mémoire insuffisante pour ce modèle : réduisez le « Contexte » \
+    dans les réglages, ou choisissez un modèle plus petit.";
 
 /// Relaie la réponse d'Ollama au fil de l'eau (une ligne JSON par étape).
 /// `held` n'est libéré qu'à la fin (ou à l'abandon) du flux.
