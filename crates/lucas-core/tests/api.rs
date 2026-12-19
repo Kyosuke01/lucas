@@ -362,6 +362,20 @@ async fn reports_a_misbehaving_ollama() {
 }
 
 #[tokio::test]
+async fn explains_an_engine_killed_for_memory() {
+    let killed = json!({ "error": "llama-server process has terminated: signal: killed" });
+    let app = Router::new().route(
+        "/api/chat",
+        post(move || async move { (StatusCode::INTERNAL_SERVER_ERROR, Json(killed)) }),
+    );
+    let url = serve(app).await;
+    let chat = json!({ "model": "a", "messages": [] });
+    let (status, body) = call(&url, request("POST", "/api/chat", chat)).await;
+    assert_eq!(status, 500);
+    assert!(body.contains("réduisez le « Contexte »"), "{body}");
+}
+
+#[tokio::test]
 async fn removes_a_model_and_reports_errors() {
     let url = fake_ollama().await;
     let remove = |name: &str| request("DELETE", "/api/models", json!({ "model": name }));
