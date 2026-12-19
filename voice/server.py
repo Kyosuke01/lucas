@@ -65,7 +65,11 @@ def frames(audio):
     import av
 
     with av.open(io.BytesIO(audio)) as container:
-        resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+        # Sinon un fil par cœur, gardé jusqu'au passage du ramasse-miettes : en quelques
+        # demandes, le plafond de fils du conteneur est atteint.
+        resampler = av.AudioResampler(
+            format="s16", layout="mono", rate=SAMPLE_RATE, threads=1
+        )
         for frame in container.decode(audio=0):
             for output in resampler.resample(frame):
                 yield output.to_ndarray().reshape(-1)
